@@ -2,6 +2,8 @@
 
 <p align="center"><b>A free, open-source MCP gateway.</b> Keep many accounts per tool (Supabase orgs, Notion workspaces, Gmail inboxes) behind one connector, and switch with a word instead of disconnecting and reconnecting.</p>
 
+<p align="center"><a href="https://mcp-account-switcher.vercel.app"><b>Website</b></a> · <a href="#quick-start">Quick start</a></p>
+
 <p align="center">Works with Claude Code · Claude Duet · claude.ai · Cursor · VS Code, and any MCP client.</p>
 
 <p align="center"><img src="docs/assets/promo.gif" alt="Promo: one connector, every account" width="100%"></p>
