@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" role="img" aria-label="account switcher: Every account, one connector.">
+  <defs>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.2" fill="#e4e4ec"/></pattern>
+    <linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#b8734f"/><stop offset=".55" stop-color="#e36b8f"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient>
+    <linearGradient id="pill" x1="0" x2="1"><stop offset="0" stop-color="#f6d9c8"/><stop offset=".5" stop-color="#f7cfe0"/><stop offset="1" stop-color="#ddd0fb"/></linearGradient>
+  </defs>
+  <rect width="1200" height="420" rx="28" fill="#fff"/>
+  <rect width="1200" height="420" rx="28" fill="url(#dots)"/>
+  <text x="48" y="64" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="24" font-weight="900" letter-spacing="-0.7" fill="#0b0b0f">account switcher</text>
+  <g font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-weight="900" text-anchor="middle" letter-spacing="-3.5">
+    <text x="600" y="190" font-size="84" fill="#0b0b0f">Every account,</text>
+    <text x="600" y="282" font-size="84" fill="url(#g)">one connector.</text>
+  </g>
+  <rect x="330" y="322" width="540" height="58" rx="29" fill="#fff" stroke="url(#pill)" stroke-width="2.5"/>
+  <text x="360" y="358" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="17" font-weight="600" fill="#0b0b0f">./scripts/install.sh</text>
+  <circle cx="841" cy="351" r="22" fill="#0b0b0f"/>
+  <path d="M833 351 H849 M843 345 L849 351 L843 357" stroke="#fff" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

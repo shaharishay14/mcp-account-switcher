@@ -1,0 +1,23 @@
+# One-click deploy to Render (the "Deploy to Render" button in the README).
+# Render's free instances have no persistent disk and sleep when idle, which would forget every
+# sign-in and login, so this uses the smallest paid instance plus a 1 GB disk. For a free setup,
+# run docker-compose.yml with a Cloudflare Tunnel on a machine you have instead.
+services:
+  - type: web
+    name: mcp-account-switcher
+    runtime: docker
+    plan: starter
+    healthCheckPath: /healthz
+    disk:
+      name: gateway-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: GATEWAY_SECRET
+        generateValue: true
+      - key: GATEWAY_PUBLIC_URL
+        sync: false
+      - key: GATEWAY_CONFIG_YAML
+        sync: false
+    # No GATEWAY_OWNER_PASSWORD: after the first deploy, open /accounts and use the setup code from
+    # the service's logs. (Add GATEWAY_OWNER_PASSWORD yourself if you prefer.)

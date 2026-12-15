@@ -1,0 +1,37 @@
+# Your own gateway online for free: the gateway plus a Cloudflare Tunnel, on any machine with Docker
+# (your Mac, an old PC, a free cloud VM). See README "Put your gateway online".
+#
+#   ./scripts/install.sh            # asks two questions, writes .env, starts it, prints the setup code
+#
+# or by hand:
+#   cp .env.example .env            # fill in GATEWAY_PUBLIC_URL and CLOUDFLARE_TUNNEL_TOKEN
+#   echo 'upstreams: {}' > gateway.config.yaml   # read once on the first start; then use the accounts page
+#   docker compose up -d --build
+
+services:
+  gateway:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      GATEWAY_CONFIG: /config/gateway.config.yaml
+    volumes:
+      - ./gateway.config.yaml:/config/gateway.config.yaml:ro
+      - gateway-data:/data
+    # Only on this machine, for checking it works: http://127.0.0.1:33420/healthz
+    ports:
+      - "127.0.0.1:33420:33420"
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      # Empty for a local-only try; then start just the gateway: docker compose up -d gateway
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - gateway
+
+volumes:
+  # The encrypted store. Keep it: deleting it means signing in and logging accounts in again.
+  gateway-data:

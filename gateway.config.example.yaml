@@ -1,0 +1,35 @@
+# Copy to gateway.config.yaml (git-ignored) and edit.
+# Secrets never go in this file: write ${ENV_VAR} and set the variable instead.
+
+upstreams:
+  # An HTTP MCP server that takes a token in a header.
+  gmail:
+    url: https://example.com/gmail/mcp
+    auth: header
+    accounts:
+      - name: work
+        headers: { Authorization: "Bearer ${GMAIL_WORK_TOKEN}" }
+      - name: personal
+        headers: { Authorization: "Bearer ${GMAIL_PERSONAL_TOKEN}" }
+    default: work
+    write_tools_require_account: true   # send/delete/update tools need an explicit account (default)
+    # write_tools: [tool_name]   # fix the guess: always treat as a write
+    # read_tools: [tool_name]    # fix the guess: never needs account
+
+  # A local stdio MCP server that reads its token from an env var.
+  # The gateway starts one process per account.
+  notes:
+    command: npx
+    args: ["-y", "some-notes-mcp-server"]
+    auth: env
+    accounts:
+      - name: work
+        env: { NOTES_TOKEN: "${NOTES_WORK_TOKEN}" }
+      - name: personal
+        env: { NOTES_TOKEN: "${NOTES_PERSONAL_TOKEN}" }
+
+  # OAuth servers: list the accounts now, log them in with `gateway login` (M4).
+  drive:
+    url: https://example.com/drive/mcp
+    auth: oauth
+    accounts: [work, personal]

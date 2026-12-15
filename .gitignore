@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+*.log
+.env
+.env.*
+!.env.example
+# local gateway config and any token files stay out of git
+gateway.config.yaml
+*.token
+*.tokens.json

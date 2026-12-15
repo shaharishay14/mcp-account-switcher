@@ -1,0 +1,103 @@
+/* Black on white, one bold sans with tight letter-spacing, soft gray fills, color only for logos and states. */
+:root{--ink:#191919;--muted:#6f6e69;--line:#ebeae7;--soft:#f7f6f3;--gray:#efeeeb;--bg:#fff;
+--green:#2f7d4f;--green-bg:#e6f3ea;--amber:#9a6200;--amber-bg:#fbf0d9;--red:#c4302b;--red-bg:#fbe4e2;
+--ease:cubic-bezier(0.22,1,0.36,1);--travel:12px;--r1:235px;--r2:335px;--tile:56px}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;color:var(--ink);background:var(--bg);font:17px/1.55 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:inherit}
+.nav{position:sticky;top:0;z-index:5;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:1rem;padding:.8rem 1.5rem;
+background:rgba(255,255,255,.88);backdrop-filter:saturate(1.4) blur(10px);border-bottom:1px solid transparent}
+.mark{display:inline-flex;align-items:center;gap:.55rem;font-weight:700;letter-spacing:-.02em;text-decoration:none}
+.nav nav{display:flex;gap:1.6rem;font-size:.95rem}
+.nav nav a{text-decoration:none;color:var(--ink);opacity:.8}.nav nav a:hover{opacity:1}
+.nav .btn{justify-self:end}
+main{max-width:72rem;margin:0 auto;padding:0 1.5rem}
+h1{font-size:clamp(2.9rem,8vw,5.2rem);line-height:1.02;letter-spacing:-.05em;font-weight:700;margin:0 0 1.1rem}
+h2{font-size:clamp(2rem,4.6vw,3rem);line-height:1.06;letter-spacing:-.045em;font-weight:700;margin:0 0 .8rem}
+h3{font-size:1.1rem;letter-spacing:-.015em;font-weight:650;margin:.2rem 0 .35rem}
+.center{text-align:center}
+.lead{color:var(--muted);font-size:1.15rem;max-width:38rem;margin:0 0 1.8rem}
+.hero{text-align:center;padding:6rem 0 3rem}
+.hero .lead{margin:0 auto 2rem}
+.actions{display:flex;gap:.75rem;justify-content:center;flex-wrap:wrap}
+.btn{font:inherit;font-weight:600;font-size:1rem;cursor:pointer;border:0;border-radius:999px;text-decoration:none;display:inline-flex;align-items:center;
+padding:.75rem 1.4rem;transition:background-color .2s var(--ease),transform .2s var(--ease)}
+.btn-dark{background:var(--ink);color:#fff}.btn-dark:hover{background:#000}
+.btn-gray{background:var(--gray);color:var(--ink)}.btn-gray:hover{background:#e6e5e1}
+.btn-sm{padding:.45rem 1rem;font-size:.92rem}
+.btn:active{transform:scale(.98)}
+:focus-visible{outline:2px solid #2383e2;outline-offset:3px}
+
+/* The orbit: logo tiles circle the gateway card on two rings, turning in opposite directions. */
+.orbit-wrap{position:relative;padding:3rem 0 2rem}
+.orbit{position:relative;height:calc(var(--r2)*2 + var(--tile) + 20px);max-width:100%;overflow:hidden;margin-top:1rem}
+.ring{position:absolute;left:50%;top:50%;width:0;height:0}
+.ring::before{content:"";position:absolute;left:calc(-1*var(--r));top:calc(-1*var(--r));width:calc(2*var(--r));height:calc(2*var(--r));
+border:1px dashed #e2e1dd;border-radius:50%}
+.sat{position:absolute;left:0;top:0;transform:rotate(var(--a)) translateX(var(--r)) rotate(calc(-1*var(--a)))}
+.tile{display:grid;place-items:center;width:var(--tile);height:var(--tile);margin:calc(var(--tile)/-2) 0 0 calc(var(--tile)/-2);border-radius:16px;background:#fff;
+box-shadow:0 0 0 1px rgba(15,15,15,.06),0 6px 18px -8px rgba(15,15,15,.25)}
+.tile svg{width:28px;height:28px}
+.core{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2;width:min(330px,82vw);margin:0;background:#fff;border-radius:16px;padding:1rem 1rem .9rem;
+box-shadow:0 0 0 1px rgba(15,15,15,.08),0 24px 48px -24px rgba(15,15,15,.35)}
+.core figcaption{display:flex;align-items:center;gap:.45rem;font:500 .78rem ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);margin-bottom:.6rem}
+.dot{width:.5rem;height:.5rem;border-radius:50%;background:var(--green)}
+.core ul{list-style:none;margin:0;padding:0}
+.core li{display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:.45rem 0;border-top:1px solid var(--line);font-size:.88rem}
+.tl{display:inline-flex;align-items:center;gap:.45rem;font-weight:650}
+.chips{display:flex;gap:.25rem;flex-wrap:wrap;justify-content:flex-end}
+.chip{font-weight:550;font-size:.74rem;border-radius:999px;padding:.08rem .5rem;background:var(--gray);color:var(--muted)}
+.chip.on{background:var(--ink);color:#fff}
+.say{margin:.6rem 0 0;font-size:.82rem;color:var(--muted);background:var(--soft);border-radius:10px;padding:.45rem .65rem}
+.pause{position:absolute;right:0;bottom:4.2rem;width:2rem;height:2rem;border-radius:50%;border:0;background:var(--gray);color:var(--ink);cursor:pointer;display:grid;place-items:center}
+.orbit.paused .ring{animation-play-state:paused}.orbit.paused .tile{animation-play-state:paused}
+.clients{text-align:center;color:var(--muted);font-size:.95rem;margin:1.5rem 0 0}
+.js .ring.r1{animation:spin 70s linear infinite}.js .ring.r1 .tile{animation:spin 70s linear infinite reverse}
+.js .ring.r2{animation:spin 110s linear infinite reverse}.js .ring.r2 .tile{animation:spin 110s linear infinite}
+@keyframes spin{to{rotate:360deg}}
+
+.section{padding:5rem 0}
+.steps{list-style:none;padding:0;margin:2rem 0 0;display:grid;grid-template-columns:repeat(3,1fr);gap:1rem}
+.card{background:var(--soft);border-radius:16px;padding:1.5rem}
+.card p{margin:0;color:var(--muted)}
+.num{display:inline-grid;place-items:center;width:1.9rem;height:1.9rem;border-radius:8px;background:var(--ink);color:#fff;font-weight:700;font-size:.9rem;margin-bottom:.7rem}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:1rem;margin-top:2rem}
+
+/* A picture of the accounts page's table. */
+.table{max-width:44rem;background:#fff;border-radius:16px;padding:.6rem 1.2rem 1rem;box-shadow:0 0 0 1px rgba(15,15,15,.08),0 24px 48px -28px rgba(15,15,15,.3)}
+.trow{display:grid;grid-template-columns:1fr auto 7.5rem;align-items:center;gap:1rem;padding:.55rem 0;border-bottom:1px solid var(--line);font-size:.92rem}
+.trow.group{grid-template-columns:auto 1fr;border:0;padding-top:1rem}
+.host{color:var(--muted);font-size:.82rem}
+.acct{padding-left:1.9rem;display:flex;align-items:center;gap:.45rem}
+.tag{font-weight:550;font-size:.72rem;border-radius:999px;padding:.05rem .45rem;background:var(--gray);color:var(--muted)}
+.st{display:inline-flex;align-items:center;gap:.35rem;border-radius:999px;padding:.1rem .55rem;font-size:.8rem;font-weight:550}
+.st::before{content:"";width:.45rem;height:.45rem;border-radius:50%;background:currentColor}
+.st.ok{background:var(--green-bg);color:var(--green)}.st.warn{background:var(--amber-bg);color:var(--amber)}.st.bad{background:var(--red-bg);color:var(--red)}
+.more{text-align:right;color:var(--muted);font-weight:700;letter-spacing:.06em;white-space:nowrap}
+.mini{font-weight:600;letter-spacing:0;font-size:.78rem;background:var(--ink);color:#fff;border-radius:7px;padding:.25rem .55rem;margin-right:.3rem}
+.mini.gray{background:var(--gray);color:var(--ink)}
+
+.cta{text-align:center}
+.cta .lead{margin:0 auto 1.6rem}
+.cmd{display:flex;align-items:center;gap:.6rem;max-width:34rem;margin:0 auto 1rem;padding:.4rem .4rem .4rem 1.1rem;border-radius:999px;background:var(--soft);box-shadow:inset 0 0 0 1px var(--line)}
+.cmd code{flex:1;text-align:left;font:500 .9rem ui-monospace,SFMono-Regular,Menlo,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.link{font-weight:600;text-decoration:none}.link:hover{text-decoration:underline}
+.foot{max-width:72rem;margin:0 auto;padding:2rem 1.5rem 3rem;display:flex;justify-content:space-between;gap:1rem;color:var(--muted);font-size:.85rem;border-top:1px solid var(--line)}
+@media (max-width:860px){.steps,.grid{grid-template-columns:1fr}.nav{grid-template-columns:1fr auto}.nav nav{display:none}.hero{padding-top:3.5rem}}
+@media (max-width:640px){:root{--travel:8px;--r1:150px;--r2:185px;--tile:44px}.tile svg{width:22px;height:22px}.core{width:210px;padding:.7rem}
+.core li{flex-direction:column;align-items:flex-start;gap:.25rem}.chips{justify-content:flex-start}.say{display:none}
+.trow{grid-template-columns:1fr auto;}.trow .more{display:none}.acct{padding-left:0}.foot{flex-direction:column}}
+
+/* Entrances. Only with JS (html.js), so the page is fully visible without it. */
+.js .reveal{opacity:0;transform:translateY(var(--travel));transition:opacity 1s var(--ease) var(--delay,.1s),transform 1s var(--ease) var(--delay,.1s)}
+.js .reveal.media{transform:scale(.98)}
+.js .reveal[data-hero]{transition-duration:.8s;--delay:0s}
+.js .reveal.in{opacity:1;transform:none}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  .js .reveal{opacity:1;transform:none;transition:none}
+  .js .ring,.js .ring .tile{animation:none!important}
+  .pause{display:none}
+  .btn{transition:none}.btn:active{transform:none}
+}
