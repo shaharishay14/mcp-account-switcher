@@ -1,3 +1,4 @@
+import { FAVICON } from "./favicon.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Response } from "express";
 import type { OAuthRegisteredClientsStore } from "@modelcontextprotocol/sdk/server/auth/clients.js";
@@ -315,11 +316,12 @@ export function sendLoginPage(
       "X-Frame-Options": "DENY",
       "Referrer-Policy": "no-referrer",
       // No form-action here on purpose: Chrome applies it to the redirect back to the app.
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'",
     })
     .send(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sign in to MCP Account Switcher</title>
+<link rel="icon" href="${FAVICON}">
 <style>
 body{font-family:system-ui,sans-serif;max-width:26rem;margin:4rem auto;padding:0 1rem;line-height:1.5}
 input,button{font:inherit;width:100%;padding:.6rem;margin-top:.5rem;box-sizing:border-box}

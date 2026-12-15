@@ -1,3 +1,4 @@
+import { FAVICON } from "./favicon.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import express, { type Request, type Response } from "express";
 import { rateLimit } from "express-rate-limit";
@@ -536,12 +537,13 @@ function sendPage(res: Response, body: string, status = 200) {
       // posts, and the same-site check refuses every sign-in. same-origin still sends nothing to other sites.
       "Referrer-Policy": "same-origin",
       // No form-action: "Log in" posts here and then redirects to the upstream's own login page.
-      "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; frame-ancestors 'none'`,
+      "Content-Security-Policy": `default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; frame-ancestors 'none'`,
     })
     .send(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Accounts · MCP Account Switcher</title>
+<link rel="icon" href="${FAVICON}">
 <style>${STYLE}</style></head><body>
 <header><a class="mark" href="${PATH}">${MARK}account switcher</a><span class="small">MCP gateway</span></header>
 <main>
