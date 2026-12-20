@@ -17,6 +17,7 @@ import { openTokenStore } from "./secureStore.js";
 import { join } from "node:path";
 import { gatewayHome, type TokenStore } from "./tokenStore.js";
 import { createDefaultConnector, UpstreamPool, type Connector } from "./upstreams.js";
+import { multiUserSettings } from "./users.js";
 
 export const DEFAULT_REMOTE_PORT = 33420;
 
@@ -81,6 +82,8 @@ export function remoteSettings(
   state: RemoteState;
   host: string;
   trustProxy: string | number | boolean;
+  multiUser: boolean;
+  maxUsers: number;
 } {
   const publicUrl = env.GATEWAY_PUBLIC_URL?.trim();
   const ownerPassword = env.GATEWAY_OWNER_PASSWORD ?? "";
@@ -101,7 +104,8 @@ export function remoteSettings(
   if (ownerPassword && ownerPassword.length < MIN_PASSWORD_LENGTH) {
     throw new Error(`GATEWAY_OWNER_PASSWORD must be at least ${MIN_PASSWORD_LENGTH} characters (or leave it out and pick one on the accounts page).`);
   }
-  return { publicUrl: url.origin, ownerPassword: ownerPassword || undefined, state: remoteState(env, log), ...listenSettings(env) };
+  const users = multiUserSettings(env); // read now so a bad value stops the start; used from M9b on
+  return { publicUrl: url.origin, ownerPassword: ownerPassword || undefined, state: remoteState(env, log), ...listenSettings(env), ...users };
 }
 
 /**
