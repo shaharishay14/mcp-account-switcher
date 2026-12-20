@@ -17,7 +17,7 @@ import { openTokenStore } from "./secureStore.js";
 import { join } from "node:path";
 import { gatewayHome, type TokenStore } from "./tokenStore.js";
 import { createDefaultConnector, UpstreamPool, type Connector } from "./upstreams.js";
-import { multiUserSettings } from "./users.js";
+import { DEFAULT_MAX_USERS, multiUserSettings, UserStore, type UserListStore, type UserRecord } from "./users.js";
 
 export const DEFAULT_REMOTE_PORT = 33420;
 
@@ -48,6 +48,13 @@ export interface RemoteOptions {
   tokens?: TokenStore;
   connector?: Connector;
   env?: NodeJS.ProcessEnv;
+  /**
+   * Multi-user mode (M9, GATEWAY_MULTI_USER): sign-in asks for a name and password, and each token
+   * belongs to that user. Off by default: password-only sign-in, as before.
+   */
+  multiUser?: boolean;
+  /** Most people on a multi-user gateway (GATEWAY_MAX_USERS). */
+  maxUsers?: number;
   /** Tries per 15 minutes per address on the sign-in form. */
   loginAttempts?: number;
   now?: () => number;
@@ -104,7 +111,7 @@ export function remoteSettings(
   if (ownerPassword && ownerPassword.length < MIN_PASSWORD_LENGTH) {
     throw new Error(`GATEWAY_OWNER_PASSWORD must be at least ${MIN_PASSWORD_LENGTH} characters (or leave it out and pick one on the accounts page).`);
   }
-  const users = multiUserSettings(env); // read now so a bad value stops the start; used from M9b on
+  const users = multiUserSettings(env); // read now so a bad value stops the start
   return { publicUrl: url.origin, ownerPassword: ownerPassword || undefined, state: remoteState(env, log), ...listenSettings(env), ...users };
 }
 
@@ -174,9 +181,15 @@ export async function serveRemote(options: RemoteOptions) {
   const publicUrl = new URL(options.publicUrl ?? `http://127.0.0.1:${port}`);
   const mcpUrl = new URL("/mcp", publicUrl);
   const owner = new OwnerPassword(options.ownerPassword, state?.owner);
+  // Multi-user mode: the user list (users.enc), with the owner's record copied from the owner password.
+  const users = options.multiUser
+    ? new UserStore(state?.userList ?? memoryUserList(), { maxUsers: options.maxUsers ?? DEFAULT_MAX_USERS, now: options.now })
+    : undefined;
+  users?.syncOwner(owner.savedHash());
   const provider = new GatewayAuthProvider({
     resource: mcpUrl,
     ownerPassword: owner,
+    users: users && { check: (name, password) => users.check(name, password), exists: (id) => Boolean(users.get(id)) },
     state: state?.auth,
     now: options.now,
   });
@@ -238,12 +251,13 @@ export async function serveRemote(options: RemoteOptions) {
     (req, res) => {
       const id = typeof req.body?.request === "string" ? req.body.request : "";
       const password = typeof req.body?.password === "string" ? req.body.password : "";
+      const name = typeof req.body?.name === "string" ? req.body.name : "";
       const pending = provider.pendingRequest(id);
-      const result = provider.completeLogin(id, password);
+      const result = provider.completeLogin(id, name, password);
       if ("redirect" in result) {
         res.redirect(302, result.redirect);
       } else if (pending && provider.pendingRequest(id)) {
-        sendLoginPage(res, { id, client: pending.client, redirectUri: pending.params.redirectUri, action: "/login", error: result.error }, 401);
+        sendLoginPage(res, { id, client: pending.client, redirectUri: pending.params.redirectUri, action: "/login", error: result.error, askName: provider.multiUser }, 401);
       } else {
         res.status(400).type("text/plain").set("Cache-Control", "no-store").send(result.error);
       }
@@ -258,7 +272,15 @@ export async function serveRemote(options: RemoteOptions) {
       live,
       publicUrl,
       checkPassword: (password) => provider.checkPassword(password),
-      setup: { needed: () => !owner.isSet(), run: (code, password, repeat) => owner.setup(code, password, repeat) },
+      ...(users ? { signIn: (name: string, password: string) => provider.signIn(name, password) } : {}),
+      setup: {
+        needed: () => !owner.isSet(),
+        run: (code, password, repeat) => {
+          const error = owner.setup(code, password, repeat);
+          if (!error) users?.syncOwner(owner.savedHash()); // the owner can now sign in as "owner"
+          return error;
+        },
+      },
       mcpUrl: mcpUrl.href,
       testAccount: async (user, tool, account) => {
         const { credentials } = buildAccountStore(live.config, options.env).getCredentials(tool, account);
@@ -311,6 +333,8 @@ export async function serveRemote(options: RemoteOptions) {
     pools,
     live,
     clientSecrets,
+    /** The user list in multi-user mode, else undefined. Adding people from the page comes in M9d. */
+    users,
     /** Printed at start while no owner password is set; needed once on /accounts to pick one. */
     setupCode: owner.isSet() ? undefined : owner.setupCode,
     close: async () => {
@@ -320,4 +344,10 @@ export async function serveRemote(options: RemoteOptions) {
       await new Promise<void>((done) => http.close(() => done()));
     },
   };
+}
+
+/** A user list that lives in memory only (no saved state: tests, or a quick try). */
+function memoryUserList(): UserListStore {
+  let saved: UserRecord[] | undefined;
+  return { load: () => saved && structuredClone(saved), save: (list) => void (saved = structuredClone(list)) };
 }
