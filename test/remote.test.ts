@@ -430,3 +430,145 @@ describe("remote mode: each user's upstream logins", () => {
     expect(() => new RemoteState("short", tmp())).toThrow(/32 characters/);
   });
 });
+
+describe("remote mode: multi-user sign-in (M9b)", () => {
+  const ALEX_PASSWORD = "alex picks a long password";
+
+  /** Adds a person the way M9d's page will: an invite, then they pick their password. */
+  function addPerson(name: string, password: string) {
+    const { user, code } = remote.users!.add(name);
+    expect(remote.users!.acceptInvite(name, code, password, password)).toBeUndefined();
+    return user.id;
+  }
+
+  /** Register, open the sign-in page, post name and password, trade the code for tokens. */
+  interface SignInResult {
+    status: number;
+    html: string;
+    error?: string;
+    client?: { client_id: string };
+    access_token?: string;
+    refresh_token?: string;
+  }
+
+  async function tokensFor(name: string, password: string): Promise<SignInResult> {
+    const reg = await fetch(`${base()}/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client_name: "Claude", redirect_uris: [CALLBACK], token_endpoint_auth_method: "none" }),
+    });
+    const client = (await reg.json()) as { client_id: string };
+    const verifier = randomBytes(32).toString("base64url");
+    const authorize = new URL(`${base()}/authorize`);
+    for (const [k, v] of Object.entries({
+      client_id: client.client_id,
+      redirect_uri: CALLBACK,
+      response_type: "code",
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+      code_challenge_method: "S256",
+    })) authorize.searchParams.set(k, v);
+    const page = await fetch(authorize.href, { redirect: "manual" });
+    const html = await page.text();
+    const id = /name="request" value="([^"]+)"/.exec(html)?.[1] ?? "";
+    const res = await fetch(`${base()}/login`, form({ request: id, name, password }));
+    if (res.status !== 302) return { status: res.status, html, error: /class="error">([^<]+)</.exec(await res.text())?.[1] };
+    const code = new URL(res.headers.get("location") ?? "").searchParams.get("code") ?? "";
+    const got = await token({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: client.client_id, redirect_uri: CALLBACK });
+    return { status: res.status, html, client, ...got.body };
+  }
+
+  const subjectOf = async (accessToken: string) => (await remote.provider.verifyAccessToken(accessToken)).extra?.subject;
+
+  it("asks for a name on the sign-in page only when multi-user mode is on", async () => {
+    await start();
+    const off = await registerAndSignIn();
+    expect(off.html).not.toContain('name="name"');
+    expect(off.html).toContain("Owner password");
+    await remote.close();
+    await start({ multiUser: true });
+    const on = await tokensFor("owner", PASSWORD);
+    expect(on.html).toContain('name="name"');
+    expect(on.html).not.toContain("Owner password");
+  });
+
+  it("gives each user tokens with their own subject, and the owner signs in as owner", async () => {
+    await start({ multiUser: true, loginAttempts: 100 });
+    const alexId = addPerson("alex", ALEX_PASSWORD);
+    const owner = await tokensFor("owner", PASSWORD);
+    const alex = await tokensFor("Alex ", ALEX_PASSWORD); // case and spaces around the name don't matter
+    expect(await subjectOf(owner.access_token!)).toBe("owner");
+    expect(await subjectOf(alex.access_token!)).toBe(alexId);
+    expect(alexId).toMatch(/^u_/);
+
+    // A refreshed token keeps its user.
+    const refreshed = await token({ grant_type: "refresh_token", refresh_token: alex.refresh_token!, client_id: alex.client!.client_id });
+    expect(await subjectOf(refreshed.body.access_token!)).toBe(alexId);
+
+    // Both agents get in.
+    for (const t of [owner.access_token!, alex.access_token!]) {
+      const agent = await agentWith(t);
+      expect((await agent.listTools()).tools.length).toBeGreaterThan(0);
+      await agent.close();
+    }
+  });
+
+  it("answers a wrong name and a wrong password the same way", async () => {
+    await start({ multiUser: true, loginAttempts: 100 });
+    addPerson("alex", ALEX_PASSWORD);
+    const wrongName = await tokensFor("nobody", ALEX_PASSWORD);
+    const wrongPassword = await tokensFor("alex", "not alex's password at all");
+    const invitedOnly = remote.users!.add("sam"); // still waiting on their invite: no password yet
+    const notReady = await tokensFor(invitedOnly.user.name, ALEX_PASSWORD);
+    for (const r of [wrongName, wrongPassword, notReady]) {
+      expect(r.status).toBe(401);
+      expect(r.error).toBe("Wrong name or password.");
+    }
+  });
+
+  it("refuses a removed user's tokens at once, refresh tokens too", async () => {
+    await start({ multiUser: true, loginAttempts: 100 });
+    const alexId = addPerson("alex", ALEX_PASSWORD);
+    const alex = await tokensFor("alex", ALEX_PASSWORD);
+    expect(remote.users!.remove(alexId)).toBe(true);
+    await expect(remote.provider.verifyAccessToken(alex.access_token!)).rejects.toThrow(/Invalid or expired token/);
+    const mcp = await fetch(remote.url, { method: "POST", headers: { Authorization: `Bearer ${alex.access_token}` } });
+    expect(mcp.status).toBe(401);
+    const refresh = await token({ grant_type: "refresh_token", refresh_token: alex.refresh_token!, client_id: alex.client!.client_id });
+    expect(refresh.status).toBe(400);
+    expect(refresh.body.error).toBe("invalid_grant");
+    expect((await tokensFor("alex", ALEX_PASSWORD)).status).toBe(401);
+  });
+
+  it("limits wrong tries per name: 5, then a wait, the same for names that don't exist", async () => {
+    await start({ multiUser: true, loginAttempts: 100 });
+    addPerson("alex", ALEX_PASSWORD);
+    for (const name of ["alex", "nobody"]) {
+      for (let i = 0; i < 5; i++) expect((await tokensFor(name, "wrong password, wrong")).error).toBe("Wrong name or password.");
+      const locked = await tokensFor(name, ALEX_PASSWORD);
+      expect(locked.status).toBe(401);
+      expect(locked.error).toBe("Too many wrong tries for this name. Wait 1 minute and try again.");
+    }
+    expect((await tokensFor("owner", PASSWORD)).status).toBe(302); // other names aren't held up
+    clock += 61_000;
+    expect((await tokensFor("alex", ALEX_PASSWORD)).status).toBe(302);
+  });
+
+  it("with the mode switched off again, refuses other users' tokens but keeps the owner's and their data", async () => {
+    const dir = tmp();
+    await start({ multiUser: true, loginAttempts: 100, state: new RemoteState(SECRET, dir) });
+    addPerson("alex", ALEX_PASSWORD);
+    const owner = await tokensFor("owner", PASSWORD);
+    const alex = await tokensFor("alex", ALEX_PASSWORD);
+    await remote.close();
+
+    await start({ state: new RemoteState(SECRET, dir) });
+    expect(await subjectOf(owner.access_token!)).toBe("owner");
+    await expect(remote.provider.verifyAccessToken(alex.access_token!)).rejects.toThrow();
+    expect(remote.users).toBeUndefined();
+    await remote.close();
+
+    await start({ multiUser: true, state: new RemoteState(SECRET, dir) });
+    expect(remote.users!.list().map((u) => u.name)).toEqual(["owner", "alex"]); // nothing was deleted
+    expect(await subjectOf(alex.access_token!)).toMatch(/^u_/);
+  });
+});

@@ -16,10 +16,15 @@ import type {
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 
-/** The one person who may sign in. M7a has a single owner per gateway (each person self-hosts). */
+/** The owner's subject. With multi-user mode off, the only one who may sign in. */
 export const OWNER = "owner";
 export { MIN_PASSWORD_LENGTH } from "./owner.js";
 import { MIN_PASSWORD_LENGTH } from "./owner.js";
+import { NameLimiter } from "./nameLimit.js";
+import { normalizeName } from "./users.js";
+
+/** Same words whether the name is unknown or the password is wrong, so the page never says which names exist. */
+export const WRONG_NAME_OR_PASSWORD = "Wrong name or password.";
 
 const MINUTE = 60_000;
 const LOGIN_PAGE_TTL = 10 * MINUTE;
@@ -69,11 +74,21 @@ export interface AuthStateStore {
   save(state: AuthState): void;
 }
 
+/** The people who may sign in when multi-user mode is on (M9): a UserStore in the gateway. */
+export interface SignInUsers {
+  /** The user with this name and password, or undefined. Same work either way (see UserStore.check). */
+  check(name: string, password: string): { id: string } | undefined;
+  /** False once a user is removed, so their tokens stop working at once. */
+  exists(id: string): boolean;
+}
+
 export interface AuthServerOptions {
   /** The /mcp URL the tokens are for (the "resource"). */
   resource: URL;
   /** The owner password, or something that checks it (a password picked on the accounts page). */
   ownerPassword: string | { check(password: string): boolean };
+  /** Multi-user mode (M9): sign-in asks for a name too, and each token belongs to that user. Off when left out. */
+  users?: SignInUsers;
   /** Path of the page's form target. */
   loginPath?: string;
   /** Keep registered apps and tokens here, so a restart doesn't sign everyone out. Without it, memory only. */
@@ -90,7 +105,7 @@ const sameUrl = (a: URL, b: URL) => a.href.replace(/\/$/, "") === b.href.replace
  * The gateway's own OAuth server, plugged into the SDK's mcpAuthRouter. The router does the
  * protocol (metadata, registration, PKCE checks, request parsing); this class decides who gets in.
  *
- * Sign-in is one owner password. Registered apps and tokens are saved through `state` (an
+ * Sign-in is the owner password, or a name and password in multi-user mode (M9). Registered apps and tokens are saved through `state` (an
  * encrypted file in remote mode), so a restart keeps everyone signed in; without it they live in
  * memory. Tokens are kept only as SHA-256 hashes, so neither memory nor the saved file ever holds
  * a usable token.
@@ -102,6 +117,7 @@ export class GatewayAuthProvider implements OAuthServerProvider {
   private readonly tokens = new Map<string, Token>();
   private readonly passwordCheck: (password: string) => boolean;
   private readonly now: () => number;
+  private readonly nameLimit: NameLimiter;
 
   constructor(private readonly options: AuthServerOptions) {
     const owner = options.ownerPassword;
@@ -115,6 +131,7 @@ export class GatewayAuthProvider implements OAuthServerProvider {
       this.passwordCheck = (password) => owner.check(password);
     }
     this.now = options.now ?? Date.now;
+    this.nameLimit = new NameLimiter(this.now);
     this.load();
   }
 
@@ -142,21 +159,50 @@ export class GatewayAuthProvider implements OAuthServerProvider {
     if (this.pending.size >= MAX_PENDING) throw new InvalidRequestError("Too many open sign-in pages, try again later");
     const id = newSecret();
     this.pending.set(id, { client, params, resource, expiresAt: this.now() + LOGIN_PAGE_TTL });
-    sendLoginPage(res, { id, client, redirectUri: params.redirectUri, action: this.options.loginPath ?? "/login" });
+    sendLoginPage(res, { id, client, redirectUri: params.redirectUri, action: this.options.loginPath ?? "/login", askName: this.multiUser });
+  }
+
+  /** True when sign-in asks for a name as well as a password (GATEWAY_MULTI_USER). */
+  get multiUser(): boolean {
+    return Boolean(this.options.users);
   }
 
   /**
-   * Step 2: the login form came back. On the right password, returns where to send the browser
-   * (the app's callback with a one-time code). On the wrong one, returns an error and the
-   * page can be tried again.
+   * Who is signing in. With multi-user mode off, only the owner password counts and `name` is ignored
+   * (today's behaviour). With it on, the name picks the user, and the answer is their id. Used by the
+   * OAuth login page and the accounts page alike, so both share the per-name limit.
    */
-  completeLogin(pendingId: string, password: string): { redirect: string } | { error: string } {
+  signIn(name: string, password: string): { subject: string } | { error: string } {
+    const users = this.options.users;
+    if (!users) return this.checkPassword(password) ? { subject: OWNER } : { error: "Wrong password." };
+    const clean = normalizeName(name);
+    const wait = this.nameLimit.waitFor(clean);
+    if (wait > 0) {
+      const minutes = Math.ceil(wait / MINUTE);
+      return { error: `Too many wrong tries for this name. Wait ${minutes} minute${minutes === 1 ? "" : "s"} and try again.` };
+    }
+    const user = users.check(clean, password);
+    if (!user) {
+      this.nameLimit.failed(clean);
+      return { error: WRONG_NAME_OR_PASSWORD };
+    }
+    this.nameLimit.succeeded(clean);
+    return { subject: user.id };
+  }
+
+  /**
+   * Step 2: the login form came back. On the right name and password, returns where to send the
+   * browser (the app's callback with a one-time code). On a wrong one, returns an error and the
+   * page can be tried again. `name` only counts in multi-user mode.
+   */
+  completeLogin(pendingId: string, name: string, password: string): { redirect: string } | { error: string } {
     const request = this.pending.get(pendingId);
     if (!request || request.expiresAt < this.now()) {
       this.pending.delete(pendingId);
       return { error: "This sign-in page expired. Go back to the app and connect again." };
     }
-    if (!this.checkPassword(password)) return { error: "Wrong password." };
+    const who = this.signIn(name, password);
+    if ("error" in who) return who;
     this.pending.delete(pendingId);
 
     const code = newSecret();
@@ -166,7 +212,7 @@ export class GatewayAuthProvider implements OAuthServerProvider {
       redirectUri: request.params.redirectUri,
       resource: request.resource,
       scopes: request.params.scopes ?? [],
-      subject: OWNER,
+      subject: who.subject,
       expiresAt: this.now() + CODE_TTL,
     });
     const target = new URL(request.params.redirectUri);
@@ -175,7 +221,7 @@ export class GatewayAuthProvider implements OAuthServerProvider {
     return { redirect: target.href };
   }
 
-  /** True when this is the owner password. Used by the accounts page's own sign-in too. */
+  /** True when this is the owner password. */
   checkPassword(password: string): boolean {
     return this.passwordCheck(password);
   }
@@ -200,6 +246,7 @@ export class GatewayAuthProvider implements OAuthServerProvider {
   ): Promise<OAuthTokens> {
     const code = this.validCode(client, authorizationCode);
     this.codes.delete(key(authorizationCode));
+    if (!this.mayUse(code.subject)) throw new InvalidGrantError("Invalid or expired authorization code");
     if (redirectUri !== undefined && redirectUri !== code.redirectUri) throw new InvalidGrantError("redirect_uri does not match");
     if (resource && !sameUrl(resource, code.resource)) throw new InvalidTargetError("resource does not match");
     return this.issue(client.client_id, code.scopes, code.resource, code.subject);
@@ -216,6 +263,7 @@ export class GatewayAuthProvider implements OAuthServerProvider {
     if (!stored || stored.kind !== "refresh" || stored.clientId !== client.client_id || stored.expiresAt < this.now()) {
       throw new InvalidGrantError("Invalid refresh token");
     }
+    if (!this.mayUse(stored.subject)) throw new InvalidGrantError("Invalid refresh token");
     if (resource && !sameUrl(resource, stored.resource)) throw new InvalidTargetError("resource does not match");
     if (scopes?.some((s) => !stored.scopes.includes(s))) throw new InvalidGrantError("Can't widen scopes on refresh");
     this.tokens.delete(key(refreshToken));
@@ -225,6 +273,7 @@ export class GatewayAuthProvider implements OAuthServerProvider {
   async verifyAccessToken(token: string): Promise<AuthInfo> {
     const stored = this.tokens.get(key(token));
     if (!stored || stored.kind !== "access" || stored.expiresAt < this.now()) throw new InvalidTokenError("Invalid or expired token");
+    if (!this.mayUse(stored.subject)) throw new InvalidTokenError("Invalid or expired token");
     return {
       token,
       clientId: stored.clientId,
@@ -241,6 +290,16 @@ export class GatewayAuthProvider implements OAuthServerProvider {
       this.tokens.delete(key(request.token));
       this.save();
     }
+  }
+
+  /**
+   * Whether a token's user may still get in. Multi-user mode: only users still on the list, so a
+   * removed user's tokens stop at once. Off: only the owner, so switching the mode off locks other
+   * users out without deleting anything.
+   */
+  private mayUse(subject: string): boolean {
+    const users = this.options.users;
+    return users ? users.exists(subject) : subject === OWNER;
   }
 
   private validCode(client: OAuthClientInformationFull, authorizationCode: string): Code {
@@ -302,7 +361,7 @@ export const escapeHtml = (s: string) =>
 
 export function sendLoginPage(
   res: Response,
-  page: { id: string; client: OAuthClientInformationFull; redirectUri: string; action: string; error?: string },
+  page: { id: string; client: OAuthClientInformationFull; redirectUri: string; action: string; error?: string; askName?: boolean },
   status = 200,
 ) {
   const app = escapeHtml(page.client.client_name || "An app");
@@ -332,7 +391,12 @@ button{cursor:pointer}.error{color:#b00020}.small{color:#666;font-size:.9rem}
 ${error}
 <form method="post" action="${escapeHtml(page.action)}">
 <input type="hidden" name="request" value="${escapeHtml(page.id)}">
-<label>Owner password<input type="password" name="password" autocomplete="current-password" required autofocus></label>
+${
+  page.askName
+    ? `<label>Name<input name="name" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required autofocus></label>
+<label>Password<input type="password" name="password" autocomplete="current-password" required></label>`
+    : `<label>Owner password<input type="password" name="password" autocomplete="current-password" required autofocus></label>`
+}
 <button type="submit">Allow</button>
 </form>
 <p class="small">Only continue if you just asked ${app} to connect.</p>

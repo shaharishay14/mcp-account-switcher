@@ -26,15 +26,20 @@ export interface AccountsPageOptions {
   live?: LiveConfig;
   /** The gateway's public address. The upstream sends the browser back to <publicUrl>/accounts/callback. */
   publicUrl: URL;
-  /** Checks the owner password. */
+  /** Checks the owner password. Used when `signIn` is left out. */
   checkPassword: (password: string) => boolean;
+  /**
+   * Multi-user mode (M9b): who signs in with this name and password. The answer's subject becomes the
+   * page session's user. Without it, the page asks for the owner password only and signs in `user`.
+   */
+  signIn?: (name: string, password: string) => { subject: string } | { error: string };
   /** First run (M8d): while no owner password is set, the page asks for the setup code and a new one. */
   setup?: { needed(): boolean; run(code: string, password: string, repeat: string): string | undefined };
   /** The address apps connect to, shown in the "Connect your apps" box. */
   mcpUrl?: string;
   /** "Test" next to an account (M8e): connect as it and list the upstream's tools. */
   testAccount?: (user: string, tool: string, account: string) => Promise<{ tools: number; ms: number }>;
-  /** Who signs in on this page (the gateway has one owner). */
+  /** Who signs in on this page when `signIn` is left out, and after first-run setup (the owner). */
   user: string;
   /** Where that user's upstream logins are saved (the encrypted per-user file in remote mode). */
   tokensFor: (user: string) => TokenStore;
@@ -95,6 +100,10 @@ export function accountsPage(options: AccountsPageOptions): express.Router {
   const callbackUrl = new URL(`${PATH}/callback`, options.publicUrl).href;
   const secureCookie = options.publicUrl.protocol === "https:";
   const sessions = new Map<string, PageSession>(); // key: hash of the cookie value
+  const askName = Boolean(options.signIn);
+  const signIn =
+    options.signIn ??
+    ((_name: string, password: string) => (options.checkPassword(password) ? { subject: options.user } : { error: "Wrong password." }));
   const flows = new Map<string, UpstreamLogin>(); // key: the OAuth state value
   const checks = new Map<string, AccountCheck>(); // key: user/tool/account
   const checkKey = (user: string, tool: string, account: string) => `${user}\n${tool}\n${account}`;
@@ -157,7 +166,7 @@ export function accountsPage(options: AccountsPageOptions): express.Router {
 
   router.get("/", (req, res) => {
     const current = currentSession(req);
-    if (!current) return sendPage(res, options.setup?.needed() ? setupHtml() : signInHtml());
+    if (!current) return sendPage(res, options.setup?.needed() ? setupHtml() : signInHtml(undefined, askName));
     const flash = current.session.flash;
     delete current.session.flash;
     const tokens = options.tokensFor(current.session.user);
@@ -173,11 +182,11 @@ export function accountsPage(options: AccountsPageOptions): express.Router {
     );
   });
 
-  const startSession = (res: Response) => {
+  const startSession = (res: Response, user: string) => {
     sweep();
     if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value as string); // drop the oldest
     const value = newSecret();
-    sessions.set(hashKey(value), { user: options.user, csrf: newSecret(), expiresAt: now() + PAGE_SESSION_TTL });
+    sessions.set(hashKey(value), { user, csrf: newSecret(), expiresAt: now() + PAGE_SESSION_TTL });
     res.cookie(COOKIE, value, {
       httpOnly: true,
       secure: secureCookie,
@@ -192,20 +201,22 @@ export function accountsPage(options: AccountsPageOptions): express.Router {
 
   router.post("/signin", signInLimit(), form, (req, res) => {
     const password = typeof req.body?.password === "string" ? req.body.password : "";
+    const name = typeof req.body?.name === "string" ? req.body.name : "";
     if (!sameOrigin(req)) return void res.status(403).type("text/plain").send("Sign in from the accounts page.");
     if (options.setup?.needed()) return sendPage(res, setupHtml(), 409);
-    if (!options.checkPassword(password)) return sendPage(res, signInHtml("Wrong password."), 401);
-    startSession(res);
+    const who = signIn(name, password);
+    if ("error" in who) return sendPage(res, signInHtml(who.error, askName), 401);
+    startSession(res, who.subject);
   });
 
   // First run: the setup code from the gateway's log, then the owner password twice. Signs you in.
   router.post("/setup", signInLimit(), form, (req, res) => {
     if (!sameOrigin(req)) return void res.status(403).type("text/plain").send("Set up from the accounts page.");
-    if (!options.setup?.needed()) return sendPage(res, signInHtml("The owner password is already set. Sign in."), 409);
+    if (!options.setup?.needed()) return sendPage(res, signInHtml("The owner password is already set. Sign in.", askName), 409);
     const text = (name: string) => (typeof req.body?.[name] === "string" ? (req.body[name] as string) : "");
     const error = options.setup.run(text("code"), text("password"), text("repeat"));
     if (error) return sendPage(res, setupHtml(error), 400);
-    startSession(res);
+    startSession(res, options.user);
   });
 
   router.post("/signout", form, (req, res) => {
@@ -557,12 +568,16 @@ const LOGO_ROW = ["supabase", "notion", "linear", "github", "gmail", "gdrive", "
   .map((id) => `<span class="tile">${logoSvg(LOGOS[id], id, 16)}</span>`)
   .join("");
 
-function signInHtml(error?: string): string {
+function signInHtml(error?: string, askName = false): string {
+  const fields = askName
+    ? `<input name="name" aria-label="Name" placeholder="Name" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required autofocus>
+<input type="password" name="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required>`
+    : `<input type="password" name="password" aria-label="Owner password" placeholder="Owner password" autocomplete="current-password" required autofocus>`;
   return `<h1>Every account,<br>one connector.</h1>
 <p class="lead">Sign in to see your connections, log new accounts in, and connect your apps.</p>
 ${error ? `<p class="error">${escapeHtml(error)}</p>` : ""}
-<form method="post" action="${PATH}/signin" class="row" style="max-width:26rem">
-<input type="password" name="password" aria-label="Owner password" placeholder="Owner password" autocomplete="current-password" required autofocus>
+<form method="post" action="${PATH}/signin" class="row" style="max-width:${askName ? 34 : 26}rem">
+${fields}
 <button type="submit">Sign in</button>
 </form>
 <div class="chips" aria-hidden="true" style="margin-top:2.5rem">${LOGO_ROW}</div>`;

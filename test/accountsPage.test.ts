@@ -449,3 +449,48 @@ describe("accounts page", () => {
     });
   });
 });
+
+describe("accounts page: multi-user sign-in (M9b)", () => {
+  const ALEX_PASSWORD = "alex picks a long password";
+
+  it("asks for a name, signs each person in as themselves, and keeps their logins apart", async () => {
+    const state = new RemoteState(SECRET, mkdtempSync(join(tmpdir(), "gw-page-")));
+    await start({ multiUser: true, state });
+    const { user, code } = remote.users!.add("alex");
+    remote.users!.acceptInvite("alex", code, ALEX_PASSWORD, ALEX_PASSWORD);
+
+    const first = await (await browser().get(page())).text();
+    expect(first).toContain('name="name"');
+
+    const b = browser();
+    expect((await b.post(`${page()}/signin`, { name: "alex", password: ALEX_PASSWORD })).status).toBe(303);
+    const csrf = /name="csrf" value="([^"]+)"/.exec(await (await b.get(page())).text())?.[1] ?? "";
+    await addAccount(b, csrf, "personal", "alex@example.com");
+    expect(state.tokensFor(user.id).get("supabase", "personal")?.tokens?.access_token).toMatch(/^at-/);
+    expect(state.tokensFor(OWNER).get("supabase", "personal")).toBeUndefined();
+    expect(await (await b.get(page())).text()).toContain("1 connected");
+
+    // The owner signs in by name too, and doesn't see Alex's login as their own.
+    const owner = browser();
+    expect((await owner.post(`${page()}/signin`, { name: "owner", password: PASSWORD })).status).toBe(303);
+    expect(await (await owner.get(page())).text()).not.toContain("1 connected");
+  });
+
+  it("says the same thing for a wrong name and a wrong password", async () => {
+    await start({ multiUser: true });
+    const { code } = remote.users!.add("alex");
+    remote.users!.acceptInvite("alex", code, ALEX_PASSWORD, ALEX_PASSWORD);
+    for (const fields of [{ name: "nobody", password: ALEX_PASSWORD }, { name: "alex", password: "the wrong password here" }]) {
+      const res = await browser().post(`${page()}/signin`, fields);
+      expect(res.status).toBe(401);
+      expect(await res.text()).toContain("Wrong name or password.");
+    }
+  });
+
+  it("keeps the password-only form when multi-user mode is off", async () => {
+    await start();
+    const html = await (await browser().get(page())).text();
+    expect(html).not.toContain('name="name"');
+    expect(html).toContain("Owner password");
+  });
+});
