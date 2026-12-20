@@ -210,6 +210,41 @@ The image answers `GET /healthz` with `ok` for health checks.
 3. If you haven't yet, log each upstream account in at `https://gateway.yourdomain.com/accounts`.
 4. Ask Claude to call `accounts_list`. You should see every account, and tools like `supabase__list_projects` with an `account` argument.
 
+## Sharing one gateway
+
+Off by default. With it on, a few people share one server, one tunnel and one connector address, and each sees only their own tools, accounts and logins.
+
+**Turn it on** (on the server, in the gateway's `.env`):
+
+```bash
+GATEWAY_MULTI_USER=1
+# GATEWAY_MAX_USERS=20   optional cap
+```
+
+Then restart: `docker compose up -d` (or restart `serve --remote`). Nothing moves on disk and there's no migration: your tools, logins and connected apps stay as they are.
+
+**What changes for you, the owner:**
+
+1. The sign-in pages (the accounts page, and the one Claude opens when it connects) now ask for a **name and password**. Your name is `owner`, with your owner password.
+2. On `/accounts` you get a **People** section below your connections.
+
+**Add a person:**
+
+1. In **People**, type a name (like `alex`) and press **Add person**.
+2. Copy the invite code it shows. It works once, for 24 hours, and is shown only now. Send it to them however you like.
+3. They open `https://gateway.yourdomain.com/accounts`, choose **I have an invite**, type their name, the code and a password (12+ characters), and they're in.
+4. They add their own tools and log in their own accounts on the same page, then add `https://gateway.yourdomain.com/mcp` as a custom connector and sign in with their name and password.
+
+**Forgot password:** in **People**, open the person's `···` menu and choose **New invite**. Their old password stops working and they set a new one with the new code.
+
+**Remove a person:** `···` then **Remove**. Their app connections stop at once, their open sessions close, and their folder (tools, client secrets, logins) is deleted.
+
+**What each person gets:** their own tools list, their own OAuth client secrets and their own logins, in their own encrypted folder (`remote/users/<id>/`). New people start with no tools; the tools in `gateway.config.yaml` belong to the owner. Two people can both have a tool called `notes` with different accounts; neither can see, switch to or call the other's.
+
+**Turning it off again** (`GATEWAY_MULTI_USER=0`): back to password-only sign-in for you. Other people's tokens are refused, but their data stays, so turning it on again brings them back.
+
+**Who can read what:** each person's files are encrypted with their own key, made from `GATEWAY_SECRET` and their user id. The page never shows you anyone else's tools or logins. But whoever runs the server and holds `GATEWAY_SECRET` could decrypt them, so only share a gateway with people who trust you with their logins. More in [SECURITY.md](../SECURITY.md).
+
 ## Speed
 
 The gateway adds well under a millisecond or two to a tool call. Measured with `npm run bench` (a fake MCP server and the gateway, both on one machine, 300 calls each, Node 22, Linux cloud VM):

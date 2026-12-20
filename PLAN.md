@@ -193,6 +193,12 @@ handler.handle(req, res, body, subject); // -> poolFor(subject) -> that user's c
 - **M9d, People section and docs:** owner-only People section (add person with invite, remove, new invite), "I have an invite" form, README and GUIDE section "Sharing one gateway", SECURITY.md note on what the server owner can read.
   *Tests:* only the owner sees and uses People (others get 403); removing a person revokes tokens and deletes their folder; CSRF on the new forms.
 
+**Choices made while building M9c and M9d** (simplest option, noted in the PR):
+- The owner's files keep `GATEWAY_SECRET` as their key, so an existing install needs no migration; every other person's files use the HKDF key.
+- New people start with no tools. The config file's tools belong to the owner.
+- "New invite" clears the old password at once (a reset, not a second password), and keeps their tools and logins.
+- Removing a person also ends their accounts-page sign-in.
+
 **Not in M9:** self sign-up, password reset by email, roles beyond owner and user, sharing one account between two users, and a password-derived key (could come later as an opt-in "lock until I sign in" mode).
 
 ### Job-application angle (from the job-hunter channel)

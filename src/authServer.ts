@@ -292,6 +292,25 @@ export class GatewayAuthProvider implements OAuthServerProvider {
     }
   }
 
+  /** Forgets every token and one-time code of a user (a removed person). Returns how many tokens went. */
+  revokeUser(subject: string): number {
+    let count = 0;
+    for (const [k, token] of this.tokens) {
+      if (token.subject === subject) {
+        this.tokens.delete(k);
+        count++;
+      }
+    }
+    for (const [k, code] of this.codes) if (code.subject === subject) this.codes.delete(k);
+    this.save();
+    return count;
+  }
+
+  /** How many saved tokens a user has (tests and the People section). */
+  tokenCount(subject: string): number {
+    return [...this.tokens.values()].filter((t) => t.subject === subject).length;
+  }
+
   /**
    * Whether a token's user may still get in. Multi-user mode: only users still on the list, so a
    * removed user's tokens stop at once. Off: only the owner, so switching the mode off locks other

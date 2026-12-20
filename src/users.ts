@@ -71,7 +71,7 @@ export function multiUserSettings(env: NodeJS.ProcessEnv): { multiUser: boolean;
 /**
  * The people who can sign in to a shared gateway (M9). The owner adds a person by name and gets a
  * one-time invite code; the person uses it to pick their own password. Passwords are kept only as
- * salted scrypt hashes, invite codes only as sha256 hashes. Not wired to sign-in yet (that's M9b).
+ * salted scrypt hashes, invite codes only as sha256 hashes. The owner manages people on the accounts page.
  */
 export class UserStore {
   private readonly maxUsers: number;
@@ -162,6 +162,23 @@ export class UserStore {
     const want = user ? Buffer.from(user.hash, "base64") : DUMMY.hash;
     const ok = sameBytes(scrypt(password, salt), want);
     return user && ok ? view(user) : undefined;
+  }
+
+  /**
+   * A new one-time invite for someone who forgot their password (or never used theirs). Their old
+   * password stops working at once; the new code is shown once and lasts 24 hours.
+   */
+  reinvite(id: string): string {
+    if (id === OWNER_ID) throw new Error("The owner's password is reset with GATEWAY_OWNER_PASSWORD, not an invite.");
+    const users = this.all();
+    const user = users.find((u) => u.id === id);
+    if (!user) throw new Error("That person isn't on this gateway.");
+    const code = randomBytes(12).toString("base64url");
+    user.salt = "";
+    user.hash = "";
+    user.invite = { codeHash: sha256(code).toString("base64"), expiresAt: this.now() + INVITE_TTL_MS };
+    this.store.save(users);
+    return code;
   }
 
   /** Removes a person. The owner can't be removed. Returns whether someone was removed. */
