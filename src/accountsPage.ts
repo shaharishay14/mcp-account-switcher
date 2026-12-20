@@ -11,6 +11,7 @@ import { clientSteps, findPreset, PRESETS } from "./presets.js";
 import { LOGOS, logoFor, logoSvg } from "./logos.js";
 import { safeMessage } from "./redact.js";
 import type { TokenStore } from "./tokenStore.js";
+import type { UserView } from "./users.js";
 
 const MINUTE = 60_000;
 const PAGE_SESSION_TTL = 12 * 60 * MINUTE;
@@ -45,6 +46,13 @@ export interface AccountsPageOptions {
   tokensFor: (user: string) => TokenStore;
   /** Secrets of your own OAuth clients (Gmail, GitHub...), by tool. Needed to add those presets. */
   clientSecrets?: ClientSecrets;
+  /**
+   * Multi-user mode (M9c): each user's own tools, accounts and OAuth client secrets. Without it,
+   * everyone on the page shares `config`, `live` and `clientSecrets`.
+   */
+  workspace?: (user: string) => Workspace;
+  /** Multi-user mode (M9d): the owner's People section, and the "I have an invite" form. */
+  people?: People;
   /** Called after an account logs in or is removed, so an open upstream connection is replaced. */
   onChange?: (user: string, tool: string, account: string) => void | Promise<void>;
   /** Sign-in tries per 15 minutes per address. */
@@ -52,11 +60,33 @@ export interface AccountsPageOptions {
   now?: () => number;
 }
 
+/** One user's tools and accounts on the page. */
+export interface Workspace {
+  config: GatewayConfig;
+  live?: LiveConfig;
+  clientSecrets?: ClientSecrets;
+}
+
+/** What the owner can do with people (multi-user mode). */
+export interface People {
+  list(): UserView[];
+  /** Adds a person; returns their one-time invite code. Throws with a message people can read. */
+  add(name: string): { user: UserView; code: string };
+  /** A new invite for someone (forgot password). Their old password stops working. */
+  reinvite(id: string): string;
+  /** Removes a person: their tokens, connections and saved files go too. */
+  remove(id: string): Promise<void>;
+  /** The person picks a password with their invite. An error message, or undefined when done. */
+  acceptInvite(name: string, code: string, password: string, repeat: string): string | undefined;
+}
+
 interface PageSession {
   user: string;
   csrf: string;
   expiresAt: number;
   flash?: { ok: boolean; text: string };
+  /** A just-made invite code, shown once to the owner. */
+  invite?: { name: string; code: string };
 }
 
 /** The last "Test" of an account, shown in its status until it logs in again or is removed. */
@@ -104,6 +134,9 @@ export function accountsPage(options: AccountsPageOptions): express.Router {
   const signIn =
     options.signIn ??
     ((_name: string, password: string) => (options.checkPassword(password) ? { subject: options.user } : { error: "Wrong password." }));
+  const workspace = (user: string): Workspace =>
+    options.workspace?.(user) ?? { config: options.config, live: options.live, clientSecrets: options.clientSecrets };
+  const isOwner = (user: string) => user === options.user;
   const flows = new Map<string, UpstreamLogin>(); // key: the OAuth state value
   const checks = new Map<string, AccountCheck>(); // key: user/tool/account
   const checkKey = (user: string, tool: string, account: string) => `${user}\n${tool}\n${account}`;
@@ -148,9 +181,10 @@ export function accountsPage(options: AccountsPageOptions): express.Router {
     return current;
   };
 
-  const oauthUpstream = (tool: unknown, account: unknown) => {
+  const oauthUpstream = (user: string, tool: unknown, account: unknown) => {
     if (typeof tool !== "string" || typeof account !== "string") return undefined;
-    const upstream = Object.hasOwn(options.config.upstreams, tool) ? options.config.upstreams[tool] : undefined;
+    const { config } = workspace(user);
+    const upstream = Object.hasOwn(config.upstreams, tool) ? config.upstreams[tool] : undefined;
     if (!upstream || upstream.auth !== "oauth" || !upstream.url) return undefined;
     if (!upstream.accounts.map(accountName).includes(account)) return undefined;
     return { tool, account, url: upstream.url, upstream: upstream as UpstreamConfig };
@@ -166,19 +200,23 @@ export function accountsPage(options: AccountsPageOptions): express.Router {
 
   router.get("/", (req, res) => {
     const current = currentSession(req);
-    if (!current) return sendPage(res, options.setup?.needed() ? setupHtml() : signInHtml(undefined, askName));
-    const flash = current.session.flash;
+    if (!current) return sendPage(res, options.setup?.needed() ? setupHtml() : signInHtml(undefined, askName, Boolean(options.people)));
+    const { flash, invite, user } = current.session;
     delete current.session.flash;
-    const tokens = options.tokensFor(current.session.user);
-    const start = startHtml(options.config, tokens, options.mcpUrl);
+    delete current.session.invite;
+    const tokens = options.tokensFor(user);
+    const { config, live } = workspace(user);
+    const start = startHtml(config, tokens, options.mcpUrl, { owner: isOwner(user), askName });
+    const people = options.people && isOwner(user) ? peopleHtml(options.people.list(), current.session.csrf, options.user, invite) : "";
     sendPage(
       res,
       start.checklist +
-        listHtml(options.config, tokens, current.session.csrf, flash, Boolean(options.live), callbackUrl, {
-          check: (tool, account) => checks.get(checkKey(current.session.user, tool, account)),
+        listHtml(config, tokens, current.session.csrf, flash, Boolean(live), callbackUrl, {
+          check: (tool, account) => checks.get(checkKey(user, tool, account)),
           testable: Boolean(options.testAccount),
         }) +
-        start.connect,
+        start.connect +
+        people,
     );
   });
 
@@ -205,14 +243,26 @@ export function accountsPage(options: AccountsPageOptions): express.Router {
     if (!sameOrigin(req)) return void res.status(403).type("text/plain").send("Sign in from the accounts page.");
     if (options.setup?.needed()) return sendPage(res, setupHtml(), 409);
     const who = signIn(name, password);
-    if ("error" in who) return sendPage(res, signInHtml(who.error, askName), 401);
+    if ("error" in who) return sendPage(res, signInHtml(who.error, askName, Boolean(options.people)), 401);
+    startSession(res, who.subject);
+  });
+
+  // Multi-user mode: a person picks their password with the invite code the owner sent them, then is signed in.
+  router.post("/invite", signInLimit(), form, (req, res) => {
+    if (!sameOrigin(req)) return void res.status(403).type("text/plain").send("Use the form on the accounts page.");
+    if (!options.people) return void res.status(404).type("text/plain").send("Not found");
+    const text = (name: string) => (typeof req.body?.[name] === "string" ? (req.body[name] as string) : "");
+    const error = options.people.acceptInvite(text("name"), text("code"), text("password"), text("repeat"));
+    if (error) return sendPage(res, signInHtml(undefined, askName, true, error), 400);
+    const who = signIn(text("name"), text("password"));
+    if ("error" in who) return sendPage(res, signInHtml(who.error, askName, true), 401);
     startSession(res, who.subject);
   });
 
   // First run: the setup code from the gateway's log, then the owner password twice. Signs you in.
   router.post("/setup", signInLimit(), form, (req, res) => {
     if (!sameOrigin(req)) return void res.status(403).type("text/plain").send("Set up from the accounts page.");
-    if (!options.setup?.needed()) return sendPage(res, signInHtml("The owner password is already set. Sign in.", askName), 409);
+    if (!options.setup?.needed()) return sendPage(res, signInHtml("The owner password is already set. Sign in.", askName, Boolean(options.people)), 409);
     const text = (name: string) => (typeof req.body?.[name] === "string" ? (req.body[name] as string) : "");
     const error = options.setup.run(text("code"), text("password"), text("repeat"));
     if (error) return sendPage(res, setupHtml(error), 400);
@@ -231,14 +281,14 @@ export function accountsPage(options: AccountsPageOptions): express.Router {
   router.post("/login", form, async (req, res) => {
     const current = guard(req, res);
     if (!current) return;
-    const target = oauthUpstream(req.body?.tool, req.body?.account);
+    const target = oauthUpstream(current.session.user, req.body?.tool, req.body?.account);
     if (!target) return back(res, current.session, false, "That account isn't an OAuth account in the config.");
     sweep();
     if (flows.size >= MAX_FLOWS) return back(res, current.session, false, "Too many logins in progress. Try again in a few minutes.");
 
     const { user } = current.session;
     const store = options.tokensFor(user);
-    const own = ownClientFor(target.upstream, options.clientSecrets?.get(target.tool));
+    const own = ownClientFor(target.upstream, workspace(user).clientSecrets?.get(target.tool));
     prepareLogin(store, target.tool, target.account, callbackUrl, own);
 
     let loginUrl: URL | undefined;
@@ -307,11 +357,12 @@ export function accountsPage(options: AccountsPageOptions): express.Router {
     if (!current || !options.testAccount) return;
     const tool = typeof req.body?.tool === "string" ? req.body.tool : "";
     const account = typeof req.body?.account === "string" ? req.body.account : "";
-    const upstream = Object.hasOwn(options.config.upstreams, tool) ? options.config.upstreams[tool] : undefined;
+    const { user } = current.session;
+    const { config } = workspace(user);
+    const upstream = Object.hasOwn(config.upstreams, tool) ? config.upstreams[tool] : undefined;
     if (!upstream || !upstream.accounts.map(accountName).includes(account)) {
       return back(res, current.session, false, "That account isn't in the config.");
     }
-    const { user } = current.session;
     let check: AccountCheck;
     try {
       const { tools, ms } = await options.testAccount(user, tool, account);
@@ -329,7 +380,7 @@ export function accountsPage(options: AccountsPageOptions): express.Router {
   router.post("/remove", form, async (req, res) => {
     const current = guard(req, res);
     if (!current) return;
-    const target = oauthUpstream(req.body?.tool, req.body?.account);
+    const target = oauthUpstream(current.session.user, req.body?.tool, req.body?.account);
     if (!target) return back(res, current.session, false, "That account isn't an OAuth account in the config.");
     const removed = options.tokensFor(current.session.user).delete(target.tool, target.account);
     checks.delete(checkKey(current.session.user, target.tool, target.account));
@@ -339,30 +390,30 @@ export function accountsPage(options: AccountsPageOptions): express.Router {
 
   // Editing tools and accounts (only with a live config).
   const field = (req: Request, name: string) => (typeof req.body?.[name] === "string" ? (req.body[name] as string) : "");
-  const edit = (path: string, run: (req: Request) => Promise<string>) =>
+  const edit = (path: string, run: (req: Request, ws: Workspace & { live: LiveConfig }) => Promise<string>) =>
     router.post(path, form, async (req, res) => {
       const current = guard(req, res);
       if (!current) return;
-      if (!options.live) return back(res, current.session, false, "This gateway's tools come from its config file.");
+      const ws = workspace(current.session.user);
+      if (!ws.live) return back(res, current.session, false, "This gateway's tools come from its config file.");
       try {
-        back(res, current.session, true, await run(req));
+        back(res, current.session, true, await run(req, ws as Workspace & { live: LiveConfig }));
       } catch (err) {
         back(res, current.session, false, err instanceof ConfigError ? err.message : `Couldn't save: ${safeMessage(err)}`);
       }
     });
-  const live = () => options.live as LiveConfig;
 
-  edit("/tools/add", async (req) => {
+  edit("/tools/add", async (req, ws) => {
     const auth = field(req, "auth") as PageAuth;
-    const tool = await live().addTool(field(req, "tool"), field(req, "url"), auth, field(req, "account"));
+    const tool = await ws.live.addTool(field(req, "tool"), field(req, "url"), auth, field(req, "account"));
     return auth === "oauth" ? `Added ${tool}. Press Log in next to its account.` : `Added ${tool}.`;
   });
-  edit("/tools/preset", async (req) => {
+  edit("/tools/preset", async (req, ws) => {
     const preset = findPreset(field(req, "preset"));
     if (!preset) throw new ConfigError("Pick a tool from the list.");
     const name = field(req, "tool").trim() || preset.id;
     if (!preset.ownClient) {
-      const tool = await live().addTool(name, preset.url, "oauth", field(req, "account"), { write_tools: preset.writeTools });
+      const tool = await ws.live.addTool(name, preset.url, "oauth", field(req, "account"), { write_tools: preset.writeTools });
       return `Added ${preset.name} as ${tool}. Press Log in next to its account.`;
     }
     const clientId = field(req, "client_id").trim();
@@ -370,47 +421,86 @@ export function accountsPage(options: AccountsPageOptions): express.Router {
     if (!clientId || !clientSecret) {
       throw new ConfigError(`${preset.name} needs your own OAuth client: fill in its client ID and secret (steps below the form).`);
     }
-    if (!options.clientSecrets) throw new ConfigError("This gateway can't store OAuth client secrets.");
-    const tool = await live().addTool(name, preset.url, "oauth", field(req, "account"), {
+    if (!ws.clientSecrets) throw new ConfigError("This gateway can't store OAuth client secrets.");
+    const tool = await ws.live.addTool(name, preset.url, "oauth", field(req, "account"), {
       write_tools: preset.writeTools,
       oauth: { client_id: clientId, scopes: preset.ownClient.scopes, params: preset.ownClient.params },
     });
-    options.clientSecrets.set(tool, clientSecret);
+    ws.clientSecrets.set(tool, clientSecret);
     return `Added ${preset.name} as ${tool} with your OAuth client. Press Log in next to its account.`;
   });
 
-  edit("/tools/remove", async (req) => {
+  edit("/tools/remove", async (req, ws) => {
     const tool = field(req, "tool");
-    await live().removeTool(tool);
+    await ws.live.removeTool(tool);
     return `Removed ${tool} and its saved logins.`;
   });
-  edit("/accounts/add", async (req) => {
+  edit("/accounts/add", async (req, ws) => {
     const tool = field(req, "tool");
-    const account = await live().addAccount(tool, field(req, "account"));
-    return options.config.upstreams[tool]?.auth === "oauth"
+    const account = await ws.live.addAccount(tool, field(req, "account"));
+    return ws.config.upstreams[tool]?.auth === "oauth"
       ? `Added ${tool}/${account}. Press Log in next to it.`
       : `Added ${tool}/${account}.`;
   });
-  edit("/accounts/remove", async (req) => {
+  edit("/accounts/remove", async (req, ws) => {
     const tool = field(req, "tool");
     const account = field(req, "account");
-    await live().removeAccount(tool, account);
+    await ws.live.removeAccount(tool, account);
     return `Deleted ${tool}/${account}.`;
   });
-  edit("/accounts/rename", async (req) => {
+  edit("/accounts/rename", async (req, ws) => {
     const tool = field(req, "tool");
     const from = field(req, "account");
-    const to = await live().renameAccount(tool, from, field(req, "name"));
+    const to = await ws.live.renameAccount(tool, from, field(req, "name"));
     if (to === from) return `${tool}/${from} already has that name.`;
-    // Health checks are keyed by name; the old one no longer applies.
+    // Health checks are keyed by user and name; the old one no longer applies.
     for (const key of [...checks.keys()]) if (key.endsWith(`\n${tool}\n${from}`)) checks.delete(key);
     return `Renamed ${tool}/${from} to ${to}.`;
   });
-  edit("/accounts/default", async (req) => {
+  edit("/accounts/default", async (req, ws) => {
     const tool = field(req, "tool");
     const account = field(req, "account");
-    await live().setDefault(tool, account);
+    await ws.live.setDefault(tool, account);
     return `${tool} now starts with ${account}.`;
+  });
+
+  // People (multi-user mode): only the owner may add, remove or re-invite. Everyone else gets 403.
+  const peopleAction = (path: string, run: (req: Request, people: People, session: PageSession) => Promise<string> | string) =>
+    router.post(path, form, async (req, res) => {
+      const current = guard(req, res);
+      if (!current) return;
+      if (!options.people || !isOwner(current.session.user)) {
+        return void res.status(403).type("text/plain").set("Cache-Control", "no-store").send("Only the gateway's owner can manage people.");
+      }
+      try {
+        back(res, current.session, true, await run(req, options.people, current.session));
+      } catch (err) {
+        back(res, current.session, false, safeMessage(err));
+      }
+    });
+  const personName = (people: People, id: string) => {
+    const person = people.list().find((p) => p.id === id);
+    if (!person || id === options.user) throw new Error("That person isn't on this gateway.");
+    return person.name;
+  };
+  peopleAction("/people/add", (req, people, session) => {
+    const { user, code } = people.add(field(req, "name"));
+    session.invite = { name: user.name, code };
+    return `Added ${user.name}. Send them the invite below.`;
+  });
+  peopleAction("/people/invite", (req, people, session) => {
+    const id = field(req, "id");
+    const name = personName(people, id);
+    session.invite = { name, code: people.reinvite(id) };
+    return `New invite for ${name}. Their old password no longer works.`;
+  });
+  peopleAction("/people/remove", async (req, people) => {
+    const id = field(req, "id");
+    const name = personName(people, id);
+    await people.remove(id);
+    for (const key of [...checks.keys()]) if (key.startsWith(`${id}\n`)) checks.delete(key);
+    for (const [key, session] of sessions) if (session.user === id) sessions.delete(key);
+    return `Removed ${name}, their connections and their saved logins.`;
   });
 
   return router;
@@ -568,11 +658,23 @@ const LOGO_ROW = ["supabase", "notion", "linear", "github", "gmail", "gdrive", "
   .map((id) => `<span class="tile">${logoSvg(LOGOS[id], id, 16)}</span>`)
   .join("");
 
-function signInHtml(error?: string, askName = false): string {
+function signInHtml(error?: string, askName = false, invites = false, inviteError?: string): string {
   const fields = askName
     ? `<input name="name" aria-label="Name" placeholder="Name" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required autofocus>
 <input type="password" name="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required>`
     : `<input type="password" name="password" aria-label="Owner password" placeholder="Owner password" autocomplete="current-password" required autofocus>`;
+  // Multi-user mode: someone the owner invited picks their password here.
+  const invite = invites
+    ? `<details class="more"${inviteError ? " open" : ""} style="max-width:28rem;margin-top:1.5rem"><summary>I have an invite</summary><div class="panel">
+${inviteError ? `<p class="error">${escapeHtml(inviteError)}</p>` : ""}
+<form method="post" action="${PATH}/invite" class="stack">
+<label>Name <input name="name" required maxlength="32" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+<label>Invite code <input name="code" required maxlength="64" autocomplete="off" spellcheck="false"></label>
+<label>Pick a password <input type="password" name="password" required minlength="12" autocomplete="new-password"></label>
+<label>Type it again <input type="password" name="repeat" required minlength="12" autocomplete="new-password"></label>
+<button type="submit">Save and sign in</button>
+</form></div></details>`
+    : "";
   return `<h1>Every account,<br>one connector.</h1>
 <p class="lead">Sign in to see your connections, log new accounts in, and connect your apps.</p>
 ${error ? `<p class="error">${escapeHtml(error)}</p>` : ""}
@@ -580,7 +682,43 @@ ${error ? `<p class="error">${escapeHtml(error)}</p>` : ""}
 ${fields}
 <button type="submit">Sign in</button>
 </form>
+${invite}
 <div class="chips" aria-hidden="true" style="margin-top:2.5rem">${LOGO_ROW}</div>`;
+}
+
+/** The owner's People section (multi-user mode): who can sign in, invites, and remove. */
+function peopleHtml(people: UserView[], csrf: string, ownerId: string, invite?: { name: string; code: string }): string {
+  const hidden = `<input type="hidden" name="csrf" value="${escapeHtml(csrf)}">`;
+  const button = (action: string, id: string, label: string, cls = "") =>
+    `<form class="inline" method="post" action="${PATH}/people/${action}">${hidden}<input type="hidden" name="id" value="${escapeHtml(id)}">` +
+    `<button type="submit"${cls ? ` class="${cls}"` : ""}>${label}</button></form>`;
+  const rows = people
+    .map((p) => {
+      const you = p.id === ownerId;
+      const chip = you
+        ? `<span class="chip tag">owner</span>`
+        : p.invited
+          ? `<span class="chip warn">Invite sent</span>`
+          : `<span class="chip ok">Active</span>`;
+      const items = you
+        ? ""
+        : `<details class="menu"><summary aria-label="${escapeHtml(p.name)} options">···</summary><div class="menu-list">` +
+          `${button("invite", p.id, "New invite")}<hr>${button("remove", p.id, `Remove ${escapeHtml(p.name)}`, "danger")}</div></details>`;
+      return `<tr class="acct"><td><div class="acct-name">${escapeHtml(p.name)}</div></td><td class="state">${chip}</td><td class="act">${items}</td></tr>`;
+    })
+    .join("");
+  const code = invite
+    ? `<div class="panel" role="status"><h2>Invite for ${escapeHtml(invite.name)}</h2>
+<p class="small">Send this to ${escapeHtml(invite.name)}. It works once, for 24 hours, and is shown only now. They open this page, choose "I have an invite", and pick their password.</p>
+<div class="row"><input id="invite-code" readonly aria-label="Invite code" value="${escapeHtml(invite.code)}"><button type="button" class="quiet" data-copy="invite-code">Copy</button></div></div>`
+    : "";
+  return `<div class="panel"><h2>People</h2>
+<p class="small">Everyone here signs in with their own name and password and sees only their own tools and logins. You never see theirs.</p>
+${code}
+<table class="conn"><thead><tr><th>Name</th><th>Status</th><th><span class="small" style="position:absolute;left:-9999px">Actions</span></th></tr></thead><tbody>${rows}</tbody></table>
+<form method="post" action="${PATH}/people/add" class="row">${hidden}
+<input name="name" required maxlength="32" aria-label="Name of the person to add" placeholder="Name, like alex" pattern="[a-zA-Z0-9][a-zA-Z0-9._\\-]*" autocapitalize="none" spellcheck="false">
+<button type="submit">Add person</button></form></div>`;
 }
 
 function setupHtml(error?: string): string {
@@ -597,7 +735,12 @@ ${error ? `<p class="error">${escapeHtml(error)}</p>` : ""}
 }
 
 /** "Getting started" (above the table) until a tool has a logged-in account, and the address to connect apps to (below it). */
-function startHtml(config: GatewayConfig, tokens: TokenStore, mcpUrl?: string): { checklist: string; connect: string } {
+function startHtml(
+  config: GatewayConfig,
+  tokens: TokenStore,
+  mcpUrl?: string,
+  who: { owner?: boolean; askName?: boolean } = { owner: true },
+): { checklist: string; connect: string } {
   const upstreams = Object.entries(config.upstreams);
   const hasTool = upstreams.length > 0;
   const loggedIn = upstreams.some(
@@ -608,7 +751,7 @@ function startHtml(config: GatewayConfig, tokens: TokenStore, mcpUrl?: string): 
     hasTool && loggedIn
       ? ""
       : `<div class="panel"><h2>Getting started</h2><ol style="list-style:none;padding:0">
-${step(true, "Pick your owner password")}
+${step(true, who.owner ? "Pick your owner password" : "Pick your password")}
 ${step(hasTool, "Add a tool, like Supabase or Notion")}
 ${step(loggedIn, "Log in one account of that tool")}
 ${step(false, "Connect your apps to the address below")}
@@ -617,7 +760,7 @@ ${step(false, "Connect your apps to the address below")}
     ? `<div class="panel"><h2>Connect your apps</h2>
 <div class="row"><input id="mcp-url" readonly aria-label="Connector address" value="${escapeHtml(mcpUrl)}"><button type="button" class="quiet" data-copy="mcp-url">Copy</button></div>
 <details class="more"${hasTool && loggedIn ? "" : " open"}><summary>How to add it</summary><ul>
-<li>Claude Duet (Settings, then Plugins or Connections) or claude.ai (Settings, then Connectors): add a custom connector, paste the address, then sign in with your owner password.</li>
+<li>Claude Duet (Settings, then Plugins or Connections) or claude.ai (Settings, then Connectors): add a custom connector, paste the address, then sign in with ${who.askName ? "your name and password" : "your owner password"}.</li>
 <li>Claude Code: <code>claude mcp add --transport http account-switcher ${escapeHtml(mcpUrl)}</code>, then run /mcp to sign in.</li>
 </ul></details></div>`
     : "";

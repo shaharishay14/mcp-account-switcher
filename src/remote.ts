@@ -4,12 +4,12 @@ import express from "express";
 import { rateLimit } from "express-rate-limit";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { getOAuthProtectedResourceMetadataUrl, mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
-import { accountsPage } from "./accountsPage.js";
+import { accountsPage, type People, type Workspace } from "./accountsPage.js";
 import { GatewayAuthProvider, MIN_PASSWORD_LENGTH, OWNER, sendLoginPage } from "./authServer.js";
 import { buildAccountStore, type GatewayConfig } from "./config.js";
 import { LiveConfig } from "./liveConfig.js";
 import { createSessionHandler } from "./mcpSessions.js";
-import { memoryClientSecrets } from "./oauth.js";
+import { memoryClientSecrets, type ClientSecrets } from "./oauth.js";
 import { safeMessage } from "./redact.js";
 import { OwnerPassword, secretFromFile } from "./owner.js";
 import { MIN_SECRET_LENGTH, RemoteState } from "./remoteState.js";
@@ -148,18 +148,34 @@ export function remoteState(env: NodeJS.ProcessEnv, log: (line: string) => void 
  */
 export async function serveRemote(options: RemoteOptions) {
   const state = options.state;
-  // Tools and accounts can change from the accounts page. With saved state, the saved copy wins
-  // over the config file after the first start.
-  const live = new LiveConfig(options.config, state?.config);
-  const config = live.config;
+  const multiUser = Boolean(options.multiUser);
   // One upstream pool per signed-in user, so each one's calls use only their own logins.
   const sharedTokens = state ? undefined : (options.tokens ?? openTokenStore());
   const pools = new Map<string, UpstreamPool>();
   const tokensFor = (user: string) => (state ? state.tokensFor(user) : (sharedTokens as TokenStore));
+
+  // Each user's own tools, accounts and OAuth client secrets (M9c). The owner's are today's files and
+  // start from the config file; with saved state, the saved copy wins after the first start. With
+  // multi-user mode off, everyone is the owner, exactly as before.
+  const workspaces = new Map<string, Workspace>();
+  const workspaceFor = (user = ""): Workspace => {
+    const id = multiUser && user ? user : OWNER;
+    let ws = workspaces.get(id);
+    if (!ws) {
+      const saved = state?.workspaceFor(id);
+      const initial = id === OWNER ? options.config : { upstreams: {} }; // new people start with no tools
+      const live = new LiveConfig(initial, saved?.config);
+      ws = { config: live.config, live, clientSecrets: saved?.clients ?? memoryClientSecrets() };
+      workspaces.set(id, ws);
+      watchConfig(id, ws);
+    }
+    return ws;
+  };
+  // Keyed by the token's user; uses that user's tools (the owner's for everyone when multi-user is off).
   const poolFor = (user = "") => {
     let pool = pools.get(user);
     if (!pool) {
-      pool = new UpstreamPool(config.upstreams, options.connector ?? createDefaultConnector(tokensFor(user)));
+      pool = new UpstreamPool(workspaceFor(user).config.upstreams, options.connector ?? createDefaultConnector(tokensFor(user || OWNER)));
       pools.set(user, pool);
     }
     return pool;
@@ -193,34 +209,60 @@ export async function serveRemote(options: RemoteOptions) {
     state: state?.auth,
     now: options.now,
   });
-  // Keep connections and saved logins in step with the config.
-  const clientSecrets = state?.clients ?? memoryClientSecrets();
-  live.onChange(async (change) => {
-    if (change.kind === "tool-removed") {
-      clientSecrets.delete(change.tool);
-      await Promise.all([...pools.values()].map((p) => p.dropTool(change.tool)));
-      for (const account of change.accounts) tokensFor(OWNER).delete(change.tool, account);
-    } else if (change.kind === "account-removed") {
-      await Promise.all([...pools.values()].map((p) => p.drop(change.tool, change.account)));
-      tokensFor(OWNER).delete(change.tool, change.account);
-    } else if (change.kind === "account-renamed") {
-      // Close the old connection and move the saved login to the new name.
-      await Promise.all([...pools.values()].map((p) => p.drop(change.tool, change.from)));
-      const tokens = tokensFor(OWNER);
-      const saved = tokens.get(change.tool, change.from);
-      if (saved) {
-        tokens.set(change.tool, change.to, saved);
-        tokens.delete(change.tool, change.from);
+  // Keep connections and saved logins in step with one user's config: only that user's pools and
+  // logins change (before M9c this always used the owner's).
+  const poolsOf = (user: string) => [...pools.entries()].filter(([id]) => (multiUser ? id === user : true)).map(([, p]) => p);
+  function watchConfig(user: string, ws: Workspace) {
+    ws.live?.onChange(async (change) => {
+      const tokens = () => tokensFor(user); // opened only when needed
+      if (change.kind === "tool-removed") {
+        ws.clientSecrets?.delete(change.tool);
+        await Promise.all(poolsOf(user).map((p) => p.dropTool(change.tool)));
+        for (const account of change.accounts) tokens().delete(change.tool, account);
+      } else if (change.kind === "account-removed") {
+        await Promise.all(poolsOf(user).map((p) => p.drop(change.tool, change.account)));
+        tokens().delete(change.tool, change.account);
+      } else if (change.kind === "account-renamed") {
+        // Close the old connection and move the saved login to the new name.
+        await Promise.all(poolsOf(user).map((p) => p.drop(change.tool, change.from)));
+        const saved = tokens().get(change.tool, change.from);
+        if (saved) {
+          tokens().set(change.tool, change.to, saved);
+          tokens().delete(change.tool, change.from);
+        }
       }
-    }
-  });
+      // Tell this user's open sessions (everyone's, with multi-user mode off) to fetch their tools again.
+      await handler.toolsChanged(multiUser ? user : undefined);
+    });
+  }
+  const owners = workspaceFor(OWNER); // load the owner's config now, so a bad saved config stops the start
 
   const handler = createSessionHandler({
-    config,
-    live,
+    config: (user) => workspaceFor(user).config,
+    live: (user) => workspaceFor(user).live as LiveConfig,
     pool: poolFor,
     env: options.env,
     allowedHosts: () => [publicUrl.host, `127.0.0.1:${port}`, `localhost:${port}`],
+  });
+
+  /** Removes a person: their tokens, open sessions, upstream connections and saved files all go. */
+  async function removePerson(id: string): Promise<void> {
+    if (!users || id === OWNER) throw new Error("The owner can't be removed.");
+    if (!users.remove(id)) throw new Error("That person isn't on this gateway.");
+    provider.revokeUser(id);
+    await handler.closeFor(id);
+    await pools.get(id)?.closeAll();
+    pools.delete(id);
+    workspaces.delete(id);
+    state?.removeUser(id);
+    console.error(`Removed user ${id}.`); // the id only, never the name
+  }
+  const peopleFor = (list: UserStore): People => ({
+    list: () => list.list(),
+    add: (name) => list.add(name),
+    reinvite: (id) => list.reinvite(id),
+    remove: removePerson,
+    acceptInvite: (name, code, password, repeat) => list.acceptInvite(name, code, password, repeat),
   });
 
   const app = express();
@@ -268,8 +310,9 @@ export async function serveRemote(options: RemoteOptions) {
   app.use(
     "/accounts",
     accountsPage({
-      config,
-      live,
+      config: owners.config,
+      live: owners.live,
+      workspace: workspaceFor,
       publicUrl,
       checkPassword: (password) => provider.checkPassword(password),
       ...(users ? { signIn: (name: string, password: string) => provider.signIn(name, password) } : {}),
@@ -283,7 +326,7 @@ export async function serveRemote(options: RemoteOptions) {
       },
       mcpUrl: mcpUrl.href,
       testAccount: async (user, tool, account) => {
-        const { credentials } = buildAccountStore(live.config, options.env).getCredentials(tool, account);
+        const { credentials } = buildAccountStore(workspaceFor(user).config, options.env).getCredentials(tool, account);
         const started = performance.now();
         const client = await poolFor(user).getClient(tool, account, credentials);
         const { tools } = await client.listTools();
@@ -291,7 +334,8 @@ export async function serveRemote(options: RemoteOptions) {
       },
       user: OWNER,
       tokensFor,
-      clientSecrets,
+      clientSecrets: owners.clientSecrets,
+      ...(users ? { people: peopleFor(users) } : {}),
       onChange: (user, tool, account) => pools.get(user)?.drop(tool, account),
       loginAttempts: options.loginAttempts,
       now: options.now,
@@ -331,10 +375,14 @@ export async function serveRemote(options: RemoteOptions) {
     provider,
     sessions: handler.sessions,
     pools,
-    live,
-    clientSecrets,
-    /** The user list in multi-user mode, else undefined. Adding people from the page comes in M9d. */
+    /** The owner's live config (everyone's with multi-user mode off). */
+    live: owners.live as LiveConfig,
+    clientSecrets: owners.clientSecrets as ClientSecrets,
+    /** One user's tools, accounts and client secrets (multi-user mode; the owner's when off). */
+    workspaceFor,
+    /** The user list in multi-user mode, else undefined. */
     users,
+    removePerson,
     /** Printed at start while no owner password is set; needed once on /accounts to pick one. */
     setupCode: owner.isSet() ? undefined : owner.setupCode,
     close: async () => {

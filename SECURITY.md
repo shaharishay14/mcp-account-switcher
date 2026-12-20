@@ -17,6 +17,15 @@ The gateway holds logins (OAuth tokens) for your MCP servers, so it is built so 
 - **Write guard:** tools that change data run only when the call names the account, so a wrong active account can't send, delete or change data.
 - **Logs:** token and secret values are scrubbed from log lines and error messages.
 
+## Shared gateways (multi-user mode)
+
+With `GATEWAY_MULTI_USER=1`, several people sign in to one gateway with their own name and password. What is kept apart, and what isn't:
+
+- **Kept apart:** each person's tools, OAuth client secrets and upstream logins are in their own folder, encrypted with their own key (HKDF-SHA256 of `GATEWAY_SECRET` and their user id). A file copied into another person's folder fails to open. Every tool call uses only the tools and logins of the person the token belongs to; naming someone else's tool or account gets "unknown".
+- **Sign-in:** names and passwords (salted scrypt), the same answer and the same work for a wrong name and a wrong password, rate limits per address and per name. Nobody can sign up: only the owner adds people, with a one-time invite code (stored as a hash, 24 hours, one use).
+- **People section:** only the owner can add, re-invite or remove people (anyone else gets 403). Removing a person revokes their tokens at once, closes their sessions and deletes their folder.
+- **What the server owner can read:** the keys come from `GATEWAY_SECRET`, not from anyone's password, so the gateway can use a person's logins after a restart without them signing in again. That means **whoever runs the server and holds `GATEWAY_SECRET` can decrypt every person's saved logins**, just as they can their own. The accounts page never shows them, but the server owner is trusted. Only use someone's shared gateway if you trust them with your logins; otherwise run your own.
+
 ## What you need to do
 
 - Keep `GATEWAY_SECRET` or `remote/secret.key` safe and backed up. Anyone with it and your data volume can read the saved logins; without it you sign in again.
@@ -25,5 +34,6 @@ The gateway holds logins (OAuth tokens) for your MCP servers, so it is built so 
 
 ## Limits
 
-- One owner per gateway. Anyone with the owner password can use every account on it.
+- With multi-user mode off: one owner per gateway, and anyone with the owner password can use every account on it.
+- With it on: anyone with a person's name and password can use that person's accounts, and the server owner is trusted (see above).
 - The gateway trusts the MCP servers you add. Only add servers you trust.

@@ -62,11 +62,24 @@ More ways to run it, all in the [Guide](docs/GUIDE.md):
 - [Without Docker](docs/GUIDE.md#quickstart-on-your-own-computer-no-docker), with Node and the OS keychain.
 - [Online for free](docs/GUIDE.md#put-your-gateway-online-free) behind a Cloudflare Tunnel, for Claude Duet and claude.ai.
 
+## Sharing one gateway
+
+A few people can share one server, one tunnel and one connector address. Each person signs in with their own name and password and sees only their own tools, accounts and logins.
+
+```bash
+# .env
+GATEWAY_MULTI_USER=1
+```
+
+Restart, sign in to `/accounts` as `owner` with your owner password, and use **People** to add someone. They get a one-time invite code (24 hours), open `/accounts`, choose **I have an invite** and pick a password. Steps and details: [Guide](docs/GUIDE.md#sharing-one-gateway).
+
+Whoever runs the server and holds `GATEWAY_SECRET` can technically read everyone's saved logins, so only share a gateway with people who trust you. See [SECURITY.md](SECURITY.md).
+
 ## Your tokens stay yours
 
 - **Self-hosted.** There is no shared service. You run the gateway, so nobody else holds your logins.
 - **On your computer**, tokens live in the OS keychain (macOS Keychain, Windows Credential Manager, libsecret), never in a plain file or in git.
-- **On a server**, everything is in files encrypted with AES-256-GCM: logins per user, your tools, your own OAuth client secrets, and the owner password (as a salted scrypt hash).
+- **On a server**, everything is in files encrypted with AES-256-GCM: logins per user, your tools, your own OAuth client secrets, and the owner password (as a salted scrypt hash). On a shared gateway every person's files have their own key.
 - **Locked down pages.** Sign-in is rate limited, every button carries a CSRF value, posts from other sites are refused, and the page's Content Security Policy allows no outside scripts.
 - Secrets are scrubbed from logs and error messages.
 
@@ -83,11 +96,11 @@ About **0.7 ms** added per call (median), measured with `npm run bench`: a fake 
 
 ## Built with
 
-TypeScript (strict), the official MCP SDK, Express, zod and Vitest (139 tests), with ESLint and GitHub Actions running lint, types, tests, a Docker build and a Docker smoke test on every PR. It runs 24/7 on AWS Lightsail behind a Cloudflare Tunnel.
+TypeScript (strict), the official MCP SDK, Express, zod and Vitest (184 tests), with ESLint and GitHub Actions running lint, types, tests, a Docker build and a Docker smoke test on every PR. It runs 24/7 on AWS Lightsail behind a Cloudflare Tunnel.
 
 ## Limits
 
-- One owner per gateway for now. Each person runs their own.
+- People on a shared gateway have to trust whoever runs it (see above). Otherwise each person runs their own.
 - Servers that don't let apps register themselves (Gmail, Drive, Calendar, GitHub) need your own OAuth client; the page shows the steps.
 - Servers that only speak the older SSE transport aren't supported.
 - Some vendors only allow approved clients (Vercel, for example), so they can't be added.

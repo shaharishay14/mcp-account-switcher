@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig, type GatewayConfig } from "../src/config.js";
@@ -465,6 +465,8 @@ describe("accounts page: multi-user sign-in (M9b)", () => {
     const b = browser();
     expect((await b.post(`${page()}/signin`, { name: "alex", password: ALEX_PASSWORD })).status).toBe(303);
     const csrf = /name="csrf" value="([^"]+)"/.exec(await (await b.get(page())).text())?.[1] ?? "";
+    // M9c: a new person starts with no tools of their own, so Alex adds Supabase first.
+    await b.post(`${page()}/tools/add`, { csrf, tool: "supabase", url: oauth.url, auth: "oauth", account: "personal" });
     await addAccount(b, csrf, "personal", "alex@example.com");
     expect(state.tokensFor(user.id).get("supabase", "personal")?.tokens?.access_token).toMatch(/^at-/);
     expect(state.tokensFor(OWNER).get("supabase", "personal")).toBeUndefined();
@@ -492,5 +494,148 @@ describe("accounts page: multi-user sign-in (M9b)", () => {
     const html = await (await browser().get(page())).text();
     expect(html).not.toContain('name="name"');
     expect(html).toContain("Owner password");
+  });
+});
+
+describe("accounts page: People (M9d)", () => {
+  const ALEX_PASSWORD = "alex picks a long password";
+  const csrfOf = async (b: ReturnType<typeof browser>) => /name="csrf" value="([^"]+)"/.exec(await (await b.get(page())).text())?.[1] ?? "";
+
+  async function ownerBrowser() {
+    const b = browser();
+    expect((await b.post(`${page()}/signin`, { name: "owner", password: PASSWORD })).status).toBe(303);
+    return { b, csrf: await csrfOf(b) };
+  }
+
+  /** The owner adds a person from the page; the invite code shows once. */
+  async function invite(b: ReturnType<typeof browser>, csrf: string, name: string) {
+    expect((await b.post(`${page()}/people/add`, { csrf, name })).status).toBe(303);
+    const html = await (await b.get(page())).text();
+    const code = /id="invite-code" readonly aria-label="Invite code" value="([^"]+)"/.exec(html)?.[1] ?? "";
+    expect(code).toBeTruthy();
+    expect(await (await b.get(page())).text()).not.toContain(code); // shown only once
+    return code;
+  }
+
+  it("lets the owner add a person, who picks a password with the invite and signs in to their own page", async () => {
+    await start({ multiUser: true, loginAttempts: 100 });
+    const { b, csrf } = await ownerBrowser();
+    const ownerPage = await (await b.get(page())).text();
+    expect(ownerPage).toContain("<h2>People</h2>");
+    const code = await invite(b, csrf, "alex");
+    expect(await (await b.get(page())).text()).toContain("Invite sent");
+
+    // The sign-in page offers "I have an invite".
+    const signInPage = await (await browser().get(page())).text();
+    expect(signInPage).toContain("I have an invite");
+
+    const alex = browser();
+    const wrong = await alex.post(`${page()}/invite`, { name: "alex", code: "not-the-code", password: ALEX_PASSWORD, repeat: ALEX_PASSWORD });
+    expect(wrong.status).toBe(400);
+    expect(await wrong.text()).toMatch(/That invite isn(&#39;|&#x27;|.)t valid/);
+    const ok = await alex.post(`${page()}/invite`, { name: "alex", code, password: ALEX_PASSWORD, repeat: ALEX_PASSWORD });
+    expect(ok.status).toBe(303);
+    const alexPage = await (await alex.get(page())).text();
+    expect(alexPage).toContain("Connections");
+    expect(alexPage).not.toContain("<h2>People</h2>"); // only the owner sees People
+    expect(alexPage).toContain("No tools yet"); // a new person starts with their own, empty list
+    expect(await (await b.get(page())).text()).toContain("Active");
+
+    // The code works once.
+    const again = await browser().post(`${page()}/invite`, { name: "alex", code, password: ALEX_PASSWORD, repeat: ALEX_PASSWORD });
+    expect(again.status).toBe(400);
+  });
+
+  it("refuses People actions from anyone but the owner (403)", async () => {
+    await start({ multiUser: true, loginAttempts: 100 });
+    const { user, code } = remote.users!.add("alex");
+    remote.users!.acceptInvite("alex", code, ALEX_PASSWORD, ALEX_PASSWORD);
+    const alex = browser();
+    await alex.post(`${page()}/signin`, { name: "alex", password: ALEX_PASSWORD });
+    const csrf = await csrfOf(alex);
+    for (const [path, fields] of [
+      ["people/add", { name: "sam" }],
+      ["people/invite", { id: OWNER }],
+      ["people/remove", { id: user.id }],
+    ] as const) {
+      const res = await alex.post(`${page()}/${path}`, { csrf, ...fields });
+      expect(res.status).toBe(403);
+    }
+    expect(remote.users!.list().map((u) => u.name)).toEqual(["owner", "alex"]);
+  });
+
+  it("removes a person: tokens revoked, page sign-in ended, folder deleted", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gw-page-"));
+    const state = new RemoteState(SECRET, dir);
+    await start({ multiUser: true, loginAttempts: 100, state, tokens: undefined });
+    const { b, csrf } = await ownerBrowser();
+    const code = await invite(b, csrf, "alex");
+    const alex = browser();
+    await alex.post(`${page()}/invite`, { name: "alex", code, password: ALEX_PASSWORD, repeat: ALEX_PASSWORD });
+    const id = remote.users!.list().find((u) => u.name === "alex")!.id;
+
+    // Alex has a tool, a login and an app token.
+    await remote.workspaceFor(id).live!.addTool("notes", "https://notes.example/mcp", "none", "personal");
+    state.tokensFor(id).set("notes", "personal", { tokens: { access_token: "at-alex", token_type: "Bearer" } });
+    const who = remote.provider.signIn("alex", ALEX_PASSWORD);
+    expect(who).toEqual({ subject: id });
+    // An issued token, as Claude would hold after the OAuth sign-in.
+    const issued = (remote.provider as unknown as { issue: (c: string, s: string[], r: URL, sub: string) => { access_token: string } }).issue(
+      "client",
+      [],
+      new URL(remote.url),
+      id,
+    );
+    expect(remote.provider.tokenCount(id)).toBe(2);
+    expect(existsSync(state.userFolder(id))).toBe(true);
+
+    expect((await b.post(`${page()}/people/remove`, { csrf, id })).status).toBe(303);
+    expect(await (await b.get(page())).text()).toContain("Removed alex");
+    expect(remote.provider.tokenCount(id)).toBe(0);
+    await expect(remote.provider.verifyAccessToken(issued.access_token)).rejects.toThrow();
+    expect(existsSync(state.userFolder(id))).toBe(false);
+    expect((await alex.get(page())).status).toBe(200);
+    expect(await (await alex.get(page())).text()).not.toContain("Connections"); // signed out
+    expect(remote.users!.list().map((u) => u.name)).toEqual(["owner"]);
+  });
+
+  it("gives a new invite that replaces the old password", async () => {
+    await start({ multiUser: true, loginAttempts: 100 });
+    const { b, csrf } = await ownerBrowser();
+    const first = await invite(b, csrf, "alex");
+    await browser().post(`${page()}/invite`, { name: "alex", code: first, password: ALEX_PASSWORD, repeat: ALEX_PASSWORD });
+    const id = remote.users!.list().find((u) => u.name === "alex")!.id;
+    expect((await b.post(`${page()}/people/invite`, { csrf, id })).status).toBe(303);
+    const html = await (await b.get(page())).text();
+    const second = /id="invite-code" readonly aria-label="Invite code" value="([^"]+)"/.exec(html)?.[1] ?? "";
+    expect(second).toBeTruthy();
+    expect((await browser().post(`${page()}/signin`, { name: "alex", password: ALEX_PASSWORD })).status).toBe(401);
+    const NEW = "alex has a brand new password";
+    expect((await browser().post(`${page()}/invite`, { name: "alex", code: second, password: NEW, repeat: NEW })).status).toBe(303);
+  });
+
+  it("checks CSRF and the origin on the new forms", async () => {
+    await start({ multiUser: true, loginAttempts: 100 });
+    const { b, csrf } = await ownerBrowser();
+    expect((await b.post(`${page()}/people/add`, { csrf: "wrong", name: "sam" })).status).toBe(403);
+    expect((await b.post(`${page()}/people/add`, { name: "sam" })).status).toBe(403);
+    expect((await b.post(`${page()}/people/add`, { csrf, name: "sam" }, { Origin: "https://evil.example" })).status).toBe(403);
+    const { code } = remote.users!.add("alex");
+    const fromAway = await browser().post(
+      `${page()}/invite`,
+      { name: "alex", code, password: ALEX_PASSWORD, repeat: ALEX_PASSWORD },
+      { Origin: "https://evil.example" },
+    );
+    expect(fromAway.status).toBe(403);
+    expect(remote.users!.list().map((u) => u.name)).toEqual(["owner", "alex"]);
+  });
+
+  it("has no People section or invite form with multi-user mode off", async () => {
+    await start();
+    expect(await (await browser().get(page())).text()).not.toContain("I have an invite");
+    const { b, csrf } = await signedIn();
+    expect(await (await b.get(page())).text()).not.toContain("<h2>People</h2>");
+    expect((await b.post(`${page()}/people/add`, { csrf, name: "sam" })).status).toBe(403);
+    expect((await browser().post(`${page()}/invite`, { name: "a", code: "b", password: "c", repeat: "c" })).status).toBe(404);
   });
 });
