@@ -46,6 +46,11 @@ export class OwnerPassword {
     return Boolean(this.saved);
   }
 
+  /** The salted hash, for copying into the user list (M9). Undefined until a password is set. */
+  savedHash(): SavedHash | undefined {
+    return this.saved && { ...this.saved };
+  }
+
   check(password: string): boolean {
     if (!this.saved) return false;
     const want = Buffer.from(this.saved.hash, "base64");

@@ -8,6 +8,7 @@ import type { ClientSecrets } from "./oauth.js";
 import type { OwnerStore } from "./owner.js";
 import { EncryptedFileTokenStore } from "./secureStore.js";
 import { gatewayHome, type TokenStore } from "./tokenStore.js";
+import type { UserListStore, UserRecord } from "./users.js";
 
 export const MIN_SECRET_LENGTH = 32;
 const SECRET_NAME = "GATEWAY_SECRET";
@@ -17,6 +18,7 @@ const SECRET_NAME = "GATEWAY_SECRET";
  *
  *   <GATEWAY_HOME>/remote/auth.enc                   apps that connected, and their tokens (hashed)
  *   <GATEWAY_HOME>/remote/config.enc                 tools and accounts, as edited on the accounts page
+ *   <GATEWAY_HOME>/remote/users.enc                  who can sign in when multi-user mode is on (M9)
  *   <GATEWAY_HOME>/remote/users/<user id>/tokens.enc  that user's upstream logins (Supabase, Gmail, ...)
  *
  * Each user has their own file, so one user's logins are never in another's.
@@ -27,6 +29,7 @@ export class RemoteState {
   readonly config: ConfigSaver;
   readonly clients: ClientSecrets;
   readonly owner: OwnerStore;
+  readonly userList: UserListStore;
   private readonly users = new Map<string, EncryptedFileTokenStore>();
 
   constructor(
@@ -43,6 +46,8 @@ export class RemoteState {
     this.config = { load: () => configFile.read(), save: (config) => configFile.write(config) };
     const ownerFile = new EncryptedJsonFile<{ salt: string; hash: string }>(secret, join(this.dir, "owner.enc"), SECRET_NAME);
     this.owner = { load: () => ownerFile.read(), save: (saved) => ownerFile.write(saved) };
+    const usersFile = new EncryptedJsonFile<UserRecord[]>(secret, join(this.dir, "users.enc"), SECRET_NAME);
+    this.userList = { load: () => usersFile.read(), save: (users) => usersFile.write(users) };
     const clientsFile = new EncryptedJsonFile<Record<string, string>>(secret, join(this.dir, "clients.enc"), SECRET_NAME);
     const clients = () => clientsFile.read() ?? {};
     this.clients = {
