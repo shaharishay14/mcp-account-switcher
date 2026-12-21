@@ -115,7 +115,7 @@ Log your upstream accounts in from the browser: open `https://your-gateway.examp
 
 You can also change what the gateway holds right on that page, with no config file and no restart:
 
-- **Add a tool**: pick a known server from the list (Supabase, Notion, Linear, Sentry, Atlassian, Shopify, Gmail, Google Drive, Google Calendar, GitHub) and name its first account. Each comes with its vendor's official URL and its write tools marked. For any other server, give its name, URL (https), whether it needs a login, and its first account name.
+- **Add a tool**: pick a known server from the list (Supabase, Notion, Linear, Sentry, Atlassian, Shopify, Gmail, Google Drive, Google Calendar, GitHub) and name its first account. Each comes with its vendor's official URL (Shopify: a server the gateway runs, see [Shopify](#shopify)) and its write tools marked. For any other server, give its name, URL (https), whether it needs a login, and its first account name.
 - **Add account**: another account under a tool, for example one more Supabase organization. Then press **Log in** next to it.
 - **Rename**: give an account a new name from its ··· menu. Its saved login, its default mark and any chat that had it active move to the new name; agents use the new name in the `account` argument from then on.
 - **Make default**: which account a new chat starts with for that tool.
@@ -280,18 +280,51 @@ The login listens on `http://127.0.0.1:33418/callback` for the browser to come b
 
 ### Shopify
 
-Shopify is one store per login, so give each store its own account (for example `acme-store` and `client-store`). Add it from the list on the accounts page, or in `gateway.config.yaml`:
+Shopify's hosted MCP server (`setup.shopify.com/mcp`) only lets in apps Shopify has approved, so it refuses the gateway with "does not support dynamic client registration". Instead, the gateway runs the open-source [Shopify Admin MCP server](https://github.com/GeLi2001/shopify-mcp) (`shopify-mcp`, pinned to one version) once per store, with keys from a Shopify app you make yourself. It swaps the keys for a fresh 24-hour Admin API token by itself.
+
+One account is one store. Several Shopify logins, each with several stores, is just several accounts (for example `acme-main`, `acme-outlet`, `client-shop`).
+
+**1. In Shopify, once per organization** (each Shopify login that owns stores):
+
+1. Open the [Dev Dashboard](https://dev.shopify.com/dashboard/), signed in to the organization that owns the stores, and create an app.
+2. In the app's version, pick the Admin API scopes the agent may use (for example `read_products`, `write_products`, `read_orders`, `read_customers`) and release it.
+3. Install the app on every store of that organization you want in the gateway.
+4. In the app's **Settings**, copy the **client ID** and **client secret**.
+
+These keys only work for stores in the same organization as the app. For a client's store in their own organization, have them make an app there and share its keys, or give you an Admin API access token.
+
+**2. On the accounts page:**
+
+1. **Add a tool**, pick **Shopify**, name the first account (like `acme-main`), and fill in the store address (`acme-main.myshopify.com`, or just `acme-main`), the client ID and the client secret. Press **Add**.
+2. For each other store, open the `···` menu next to the **shopify** tool and fill in **New store account**. For a store of the same app, the client ID is enough: the saved secret is reused.
+3. Press **Test** next to an account. "Working: N tools" means the keys and the store match.
+
+The keys are saved in the gateway's encrypted config (`config.enc`) and never shown again. The first call to a store downloads `shopify-mcp` with `npx`, so it takes a few seconds once.
+
+Or in `gateway.config.yaml`:
 
 ```yaml
 upstreams:
   shopify:
-    url: https://setup.shopify.com/mcp
-    auth: oauth
-    accounts: [acme-store, client-store]
-    write_tools: [graphql_mutation, switch-shop]
+    command: npx
+    args: ["-y", "shopify-mcp@1.0.8"]
+    auth: env
+    accounts:
+      - name: acme-main
+        env:
+          MYSHOPIFY_DOMAIN: acme-main.myshopify.com
+          SHOPIFY_CLIENT_ID: ${ACME_SHOPIFY_CLIENT_ID}
+          SHOPIFY_CLIENT_SECRET: ${ACME_SHOPIFY_CLIENT_SECRET}
+      - name: client-shop
+        env:
+          MYSHOPIFY_DOMAIN: client-shop.myshopify.com
+          SHOPIFY_ACCESS_TOKEN: ${CLIENT_SHOP_TOKEN}
+    write_tools: [manage-product-variants, manage-product-options]
 ```
 
-Then log each one in (`node dist/index.js login shopify acme-store`, or Log in on the page). Shopify asks you to sign in to the store's admin and pick read only or read and write. Pick the store that matches the account name. Every Shopify write tool (create, update, set, upload, `graphql_mutation`, `switch-shop`) needs an explicit `account`, so a product never lands in the wrong store.
+Every Shopify write tool (create, update, delete, and the two `manage-` tools) needs an explicit `account`, so a product never lands in the wrong store.
+
+If you added Shopify before this change, it points at `setup.shopify.com/mcp` and can't log in: remove that **shopify** tool on the accounts page and add it again as above.
 
 ## Secrets
 

@@ -18,7 +18,7 @@ const SECRET_NAME = "GATEWAY_SECRET";
  * Everything remote mode keeps on disk, all encrypted with a key from GATEWAY_SECRET:
  *
  *   <GATEWAY_HOME>/remote/auth.enc                   apps that connected, and their tokens (hashed)
- *   <GATEWAY_HOME>/remote/config.enc                 tools and accounts, as edited on the accounts page
+ *   <GATEWAY_HOME>/remote/config.enc                 tools and accounts, as edited on the accounts page (and Shopify store keys)
  *   <GATEWAY_HOME>/remote/users.enc                  who can sign in when multi-user mode is on (M9)
  *   <GATEWAY_HOME>/remote/users/<user id>/tokens.enc  that user's upstream logins (Supabase, Gmail, ...)
  *   <GATEWAY_HOME>/remote/users/<user id>/config.enc  that user's tools and accounts (M9c, not the owner)
