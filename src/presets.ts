@@ -106,6 +106,18 @@ export const PRESETS: readonly Preset[] = [
     ]),
   },
   {
+    // Shopify's own remote server for running a store (the one behind its Claude and ChatGPT apps).
+    // One login = one store, so give each store its own account. The tools with "create", "update",
+    // "set", "add" or "upload" in their names are caught by the write guard already; graphql_mutation
+    // isn't, so it's listed here. switch-shop is listed too: it moves a login to another store, so it
+    // always needs an explicit account.
+    id: "shopify",
+    name: "Shopify",
+    url: "https://setup.shopify.com/mcp",
+    docs: "https://shopify.dev/docs/apps/build/ai-toolkit",
+    writeTools: ["graphql_mutation", "switch-shop"],
+  },
+  {
     id: "github",
     name: "GitHub",
     url: "https://api.githubcopilot.com/mcp/",

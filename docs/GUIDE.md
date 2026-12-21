@@ -115,7 +115,7 @@ Log your upstream accounts in from the browser: open `https://your-gateway.examp
 
 You can also change what the gateway holds right on that page, with no config file and no restart:
 
-- **Add a tool**: pick a known server from the list (Supabase, Notion, Linear, Sentry, Atlassian, Gmail, Google Drive, Google Calendar, GitHub) and name its first account. Each comes with its vendor's official URL and its write tools marked. For any other server, give its name, URL (https), whether it needs a login, and its first account name.
+- **Add a tool**: pick a known server from the list (Supabase, Notion, Linear, Sentry, Atlassian, Shopify, Gmail, Google Drive, Google Calendar, GitHub) and name its first account. Each comes with its vendor's official URL and its write tools marked. For any other server, give its name, URL (https), whether it needs a login, and its first account name.
 - **Add account**: another account under a tool, for example one more Supabase organization. Then press **Log in** next to it.
 - **Rename**: give an account a new name from its ··· menu. Its saved login, its default mark and any chat that had it active move to the new name; agents use the new name in the `account` argument from then on.
 - **Make default**: which account a new chat starts with for that tool.
@@ -277,6 +277,21 @@ node dist/index.js logout <tool> <account>  # forget one account
 ```
 
 The login listens on `http://127.0.0.1:33418/callback` for the browser to come back (change it with `--port`). It uses PKCE and registers itself with the server automatically, so you don't create an OAuth app by hand. Expired tokens refresh by themselves; if a refresh is refused, the tool result tells you which `login` command to run again.
+
+### Shopify
+
+Shopify is one store per login, so give each store its own account (for example `acme-store` and `client-store`). Add it from the list on the accounts page, or in `gateway.config.yaml`:
+
+```yaml
+upstreams:
+  shopify:
+    url: https://setup.shopify.com/mcp
+    auth: oauth
+    accounts: [acme-store, client-store]
+    write_tools: [graphql_mutation, switch-shop]
+```
+
+Then log each one in (`node dist/index.js login shopify acme-store`, or Log in on the page). Shopify asks you to sign in to the store's admin and pick read only or read and write. Pick the store that matches the account name. Every Shopify write tool (create, update, set, upload, `graphql_mutation`, `switch-shop`) needs an explicit `account`, so a product never lands in the wrong store.
 
 ## Secrets
 
