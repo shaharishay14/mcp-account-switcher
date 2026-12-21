@@ -23,7 +23,10 @@ export interface AccountRename {
   to: string;
 }
 
-/** Auth types the page can set up. Header and env accounts hold secrets, so they stay in the config file. */
+/**
+ * Auth types the page can set up for any URL. Header and env accounts hold secrets, so they stay in the
+ * config file, except a store preset's accounts (Shopify), which the page adds with `addCommandTool`.
+ */
 export const PAGE_AUTH = ["oauth", "none"] as const;
 export type PageAuth = (typeof PAGE_AUTH)[number];
 
@@ -117,6 +120,53 @@ export class LiveConfig {
       next.upstreams[tool] = upstream as UpstreamConfig;
     }, { kind: "tool-added", tool });
     return tool;
+  }
+
+  /**
+   * Add a server the gateway runs itself (a store preset), with its first account and that account's
+   * keys as environment variables. The keys stay in the saved config, which is encrypted in remote mode.
+   */
+  async addCommandTool(
+    rawTool: string,
+    command: { command: string; args: string[] },
+    rawAccount: string,
+    env: Record<string, string>,
+    extras: { write_tools?: string[] } = {},
+  ): Promise<string> {
+    const tool = checkName("Tool", rawTool);
+    const account = checkName("Account", rawAccount);
+    if (Object.hasOwn(this.config.upstreams, tool)) throw new ConfigError(`There's already a tool called "${tool}".`);
+    const upstream = {
+      command: command.command,
+      args: [...command.args],
+      auth: "env",
+      accounts: [{ name: account, env: { ...env } }],
+      write_tools: extras.write_tools ?? [],
+    };
+    await this.apply((next) => {
+      next.upstreams[tool] = upstream as UpstreamConfig;
+    }, { kind: "tool-added", tool });
+    return tool;
+  }
+
+  /** Add an account with its own keys to a tool whose accounts use env (a store preset). */
+  async addEnvAccount(tool: string, rawAccount: string, env: Record<string, string>): Promise<string> {
+    const upstream = this.require(tool);
+    const account = checkName("Account", rawAccount);
+    if (upstream.auth !== "env") throw new ConfigError(`"${tool}" accounts don't take keys here.`);
+    if (upstream.accounts.map(accountName).includes(account)) {
+      throw new ConfigError(`"${tool}" already has an account called "${account}".`);
+    }
+    await this.apply((next) => {
+      next.upstreams[tool]?.accounts.push({ name: account, env: { ...env } });
+    }, { kind: "account-added", tool, account });
+    return account;
+  }
+
+  /** The saved keys of every account of a tool (to reuse a client secret). Never shown on the page. */
+  envOf(tool: string): Record<string, string>[] {
+    const upstream = this.require(tool);
+    return upstream.accounts.flatMap((a) => (typeof a === "object" && a.env ? [a.env] : []));
   }
 
   async removeTool(tool: string): Promise<void> {

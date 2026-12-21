@@ -7,7 +7,7 @@ import { escapeHtml } from "./authServer.js";
 import { accountName, ConfigError, ownClientFor, type GatewayConfig, type UpstreamConfig } from "./config.js";
 import { PAGE_AUTH, type LiveConfig, type PageAuth } from "./liveConfig.js";
 import { GatewayOAuthProvider, prepareLogin, type ClientSecrets } from "./oauth.js";
-import { clientSteps, findPreset, PRESETS } from "./presets.js";
+import { clientSteps, findPreset, PRESETS, shopifyAccountEnv, storePresetFor, storeSteps, type StoreFields } from "./presets.js";
 import { LOGOS, logoFor, logoSvg } from "./logos.js";
 import { safeMessage } from "./redact.js";
 import type { TokenStore } from "./tokenStore.js";
@@ -412,6 +412,13 @@ export function accountsPage(options: AccountsPageOptions): express.Router {
     const preset = findPreset(field(req, "preset"));
     if (!preset) throw new ConfigError("Pick a tool from the list.");
     const name = field(req, "tool").trim() || preset.id;
+    if (preset.store) {
+      // A server the gateway runs itself: the first account comes with its store's keys.
+      const env = shopifyAccountEnv(storeFields(req));
+      const tool = await ws.live.addCommandTool(name, preset.store, field(req, "account"), env, { write_tools: preset.writeTools });
+      return `Added ${preset.name} as ${tool}. Press Test next to its account to check the keys.`;
+    }
+    if (!preset.url) throw new ConfigError("Pick a tool from the list.");
     if (!preset.ownClient) {
       const tool = await ws.live.addTool(name, preset.url, "oauth", field(req, "account"), { write_tools: preset.writeTools });
       return `Added ${preset.name} as ${tool}. Press Log in next to its account.`;
@@ -441,6 +448,15 @@ export function accountsPage(options: AccountsPageOptions): express.Router {
     return ws.config.upstreams[tool]?.auth === "oauth"
       ? `Added ${tool}/${account}. Press Log in next to it.`
       : `Added ${tool}/${account}.`;
+  });
+  // Another store for a tool the gateway runs itself (Shopify): its own address and keys.
+  edit("/accounts/add-store", async (req, ws) => {
+    const tool = field(req, "tool");
+    const upstream = Object.hasOwn(ws.config.upstreams, tool) ? ws.config.upstreams[tool] : undefined;
+    if (!upstream || !storePresetFor(upstream)) throw new ConfigError(`"${tool}" isn't a store tool.`);
+    const env = shopifyAccountEnv(storeFields(req), ws.live.envOf(tool));
+    const account = await ws.live.addEnvAccount(tool, field(req, "account"), env);
+    return `Added ${tool}/${account}. Press Test next to it to check the keys.`;
   });
   edit("/accounts/remove", async (req, ws) => {
     const tool = field(req, "tool");
@@ -504,6 +520,20 @@ export function accountsPage(options: AccountsPageOptions): express.Router {
   });
 
   return router;
+}
+
+/** The store fields of a form (Shopify): address, and client ID and secret or an access token. */
+function storeFields(req: Request): StoreFields {
+  const text = (name: string) => (typeof req.body?.[name] === "string" ? (req.body[name] as string) : "");
+  return { domain: text("store"), clientId: text("store_client_id"), clientSecret: text("store_client_secret"), accessToken: text("store_token") };
+}
+
+/** The inputs for one store (the add-tool form and a store tool's "Add account"). */
+function storeInputs(): string {
+  return `<label>Store address <input name="store" maxlength="120" autocomplete="off" spellcheck="false" placeholder="acme-main.myshopify.com"></label>
+<label>Client ID <input name="store_client_id" maxlength="300" autocomplete="off" spellcheck="false"></label>
+<label>Client secret <input name="store_client_secret" type="password" maxlength="300" autocomplete="off"></label>
+<details class="more"><summary>Or an Admin API access token</summary><label>Access token <input name="store_token" type="password" maxlength="300" autocomplete="off"></label></details>`;
 }
 
 function readCookie(req: Request, name: string): string | undefined {
@@ -606,7 +636,8 @@ details.drawer>summary::-webkit-details-marker{display:none}
 .pick input:checked+span{box-shadow:0 0 0 2px var(--ink)}
 .pick input:focus-visible+span{outline:2px solid #2383e2;outline-offset:2px}
 fieldset.own{display:none;border:0;border-radius:10px;background:var(--bg);padding:.8rem 1rem;margin:.8rem 0}
-form:has(input[data-own]:checked) fieldset.own{display:block}
+form:has(input[data-own]:checked) fieldset.own:not(.store){display:block}
+form:has(input[data-store]:checked) fieldset.store{display:block}
 fieldset.own legend{font-weight:650;padding:0;float:left;margin-bottom:.3rem}
 details.more{margin:.5rem 0}details.more summary{cursor:pointer;font-weight:550;color:var(--muted)}
 
@@ -770,7 +801,7 @@ ${step(false, "Connect your apps to the address below")}
 type State = { kind: "ok" | "warn" | "bad" | "off"; label: string; note?: string };
 
 /** One state per account, shown as one colored chip. A failed "Test" wins over a saved login. */
-function accountState(upstream: UpstreamConfig, loggedIn: boolean, check?: AccountCheck): State {
+function accountState(upstream: UpstreamConfig, loggedIn: boolean, check?: AccountCheck, store = false): State {
   if (check && !check.ok) {
     const expired = /expired|refused/i.test(check.text);
     return { kind: "bad", label: expired ? "Expired" : "Error", note: check.text };
@@ -780,6 +811,7 @@ function accountState(upstream: UpstreamConfig, loggedIn: boolean, check?: Accou
     return loggedIn ? { kind: "ok", label: "Connected", note } : { kind: "warn", label: "Not logged in" };
   }
   if (upstream.auth === "none") return { kind: "ok", label: "No login needed", note };
+  if (store) return { kind: "ok", label: "Keys saved", note };
   return { kind: "off", label: `Set in the config (${upstream.auth})`, note };
 }
 
@@ -809,7 +841,8 @@ function listHtml(
     const names = upstream.accounts.map(accountName);
     const active = upstream.default ?? names[0];
     const pageManaged = (PAGE_AUTH as readonly string[]).includes(upstream.auth);
-    const where = upstream.url ? new URL(upstream.url).host : (upstream.command ?? "");
+    const store = storePresetFor(upstream);
+    const where = upstream.url ? new URL(upstream.url).host : store ? (upstream.args.at(-1) ?? "") : (upstream.command ?? "");
     const logo = logoFor(tool, upstream.url, PRESETS);
 
     const toolItems: string[] = [];
@@ -818,6 +851,14 @@ function listHtml(
         `<form method="post" action="${PATH}/accounts/add" class="add">${hidden}${fields({ tool })}` +
           `<input name="account" required maxlength="40" aria-label="New account name" placeholder="New account name" pattern="[A-Za-z0-9][A-Za-z0-9_\\-]*">` +
           `<button type="submit">Add account</button></form>`,
+      );
+    }
+    if (editable && store) {
+      toolItems.push(
+        `<form method="post" action="${PATH}/accounts/add-store" class="stack">${hidden}${fields({ tool })}` +
+          `<label>New store account <input name="account" required maxlength="40" placeholder="client-shop" pattern="[A-Za-z0-9][A-Za-z0-9_\\-]*"></label>` +
+          `${storeInputs()}<p class="small">Same app as another store? Its client ID is enough; the secret is reused.</p>` +
+          `<button type="submit">Add store</button></form>`,
       );
     }
     if (editable) {
@@ -830,7 +871,7 @@ function listHtml(
     const accounts = names.map((account) => {
       const oauth = upstream.auth === "oauth" && Boolean(upstream.url);
       const loggedIn = Boolean(tokens.get(tool, account)?.tokens);
-      const state = accountState(upstream, loggedIn, status.check?.(tool, account));
+      const state = accountState(upstream, loggedIn, status.check?.(tool, account), Boolean(store));
       if (state.kind !== "off") counts[state.kind] += 1;
 
       // One visible action, only when something needs doing. Everything else is in the menu.
@@ -869,8 +910,9 @@ function listHtml(
   ].join("");
 
   const picks = PRESETS.map((p, i) => {
-    const own = p.ownClient ? `<em>your own OAuth client</em>` : "";
-    return `<label class="pick"><input type="radio" name="preset" value="${p.id}"${i === 0 ? " checked" : ""}${p.ownClient ? " data-own" : ""}>` +
+    const own = p.ownClient ? `<em>your own OAuth client</em>` : p.store ? `<em>your own app's keys</em>` : "";
+    const data = p.ownClient ? " data-own" : p.store ? " data-store" : "";
+    return `<label class="pick"><input type="radio" name="preset" value="${p.id}"${i === 0 ? " checked" : ""}${data}>` +
       `<span>${logoSvg(LOGOS[p.id], p.name, 16)}${escapeHtml(p.name)}${own}</span></label>`;
   }).join("");
   const steps = (provider: "google" | "github", title: string) =>
@@ -890,6 +932,13 @@ function listHtml(
 ${steps("google", "How to make a Google OAuth client (Gmail, Drive, Calendar)")}
 ${steps("github", "How to make a GitHub OAuth app")}
 <p class="small">The secret is saved encrypted on this gateway and is never shown again.</p>
+</fieldset>
+<fieldset class="own store"><legend>Your store and app keys</legend>
+${storeInputs()}
+<details class="more"><summary>How to make a Shopify app and find its keys</summary><ol>${storeSteps()
+      .map((step) => `<li>${escapeHtml(step)}</li>`)
+      .join("")}</ol></details>
+<p class="small">One account is one store. The keys are saved encrypted on this gateway and are never shown again.</p>
 </fieldset>
 </form>
 <details class="more"><summary>Another MCP server</summary>

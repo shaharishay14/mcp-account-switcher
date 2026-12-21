@@ -5,11 +5,14 @@
  * the URL and login type, and lists the vendor's write tools so the write guard always asks for an
  * explicit account on them, even when the name alone wouldn't give it away.
  */
+import { ConfigError } from "./config.js";
+
 export interface Preset {
   /** Used as the tool name: `supabase` gives `supabase__list_projects`. */
   id: string;
   name: string;
-  url: string;
+  /** The server's address. Left out for a server the gateway runs itself (`store`). */
+  url?: string;
   /** Where the URL and login details come from. */
   docs: string;
   /** Tools that change something (sent to `write_tools`). */
@@ -19,7 +22,15 @@ export interface Preset {
    * client first (M8c). The scopes are what the gateway asks for when you log in.
    */
   ownClient?: { provider: "google" | "github"; scopes: string[]; params: Record<string, string> };
+  /**
+   * Set for a server the gateway starts itself (a local command), where each account is one store
+   * with its own keys instead of an OAuth login. The keys are kept per account in the saved config.
+   */
+  store?: { command: string; args: string[] };
 }
+
+/** The Shopify Admin MCP server the gateway runs for each store account. Pinned so it can't change under you. */
+export const SHOPIFY_MCP_PACKAGE = "shopify-mcp@1.0.8";
 
 const google = (scopes: string[]) => ({
   provider: "google" as const,
@@ -106,16 +117,17 @@ export const PRESETS: readonly Preset[] = [
     ]),
   },
   {
-    // Shopify's own remote server for running a store (the one behind its Claude and ChatGPT apps).
-    // One login = one store, so give each store its own account. The tools with "create", "update",
-    // "set", "add" or "upload" in their names are caught by the write guard already; graphql_mutation
-    // isn't, so it's listed here. switch-shop is listed too: it moves a login to another store, so it
-    // always needs an explicit account.
+    // Shopify's hosted server (setup.shopify.com/mcp) only lets in clients Shopify approved, so it refuses
+    // the gateway's sign-up ("does not support dynamic client registration"). Instead the gateway runs
+    // the open-source Shopify Admin MCP server (github.com/GeLi2001/shopify-mcp) once per store account,
+    // with that store's keys from your own Dev Dashboard app. It swaps the keys for a fresh 24-hour
+    // Admin API token by itself. "create", "update" and "delete" tools are caught by the write guard
+    // already; the two "manage" tools aren't, so they're listed here.
     id: "shopify",
     name: "Shopify",
-    url: "https://setup.shopify.com/mcp",
-    docs: "https://shopify.dev/docs/apps/build/ai-toolkit",
-    writeTools: ["graphql_mutation", "switch-shop"],
+    docs: "https://shopify.dev/docs/apps/build/dev-dashboard/get-api-access-tokens",
+    writeTools: ["manage-product-variants", "manage-product-options"],
+    store: { command: "npx", args: ["-y", SHOPIFY_MCP_PACKAGE] },
   },
   {
     id: "github",
@@ -147,5 +159,69 @@ export function clientSteps(provider: "google" | "github", redirectUrl: string):
     "GitHub > Settings > Developer settings > OAuth Apps > New OAuth App.",
     `Authorization callback URL: ${redirectUrl}`,
     "Register it, generate a client secret, and copy the client ID and secret here.",
+  ];
+}
+
+/** What you type on the accounts page for one store. */
+export interface StoreFields {
+  domain: string;
+  clientId: string;
+  clientSecret: string;
+  accessToken: string;
+}
+
+const STORE_DOMAIN = /^[a-z0-9][a-z0-9-]{0,62}\.myshopify\.com$/;
+// Shopify's client IDs, secrets and tokens are letters, digits, "_" and "-". Nothing else gets through,
+// so a value can never hold "${...}" (which the config would read as an environment variable).
+const KEY = /^[A-Za-z0-9_-]{8,300}$/;
+
+/** "acme", "acme.myshopify.com" or "https://acme.myshopify.com/admin" all become "acme.myshopify.com". */
+export function storeDomain(raw: string): string {
+  let host = raw.trim().toLowerCase().replace(/^https?:\/\//, "").split(/[/?#]/)[0] ?? "";
+  if (host && !host.includes(".")) host = `${host}.myshopify.com`;
+  if (!STORE_DOMAIN.test(host)) {
+    throw new ConfigError("Give the store's .myshopify.com address, like acme-main.myshopify.com (not its own domain).");
+  }
+  return host;
+}
+
+/**
+ * The environment one Shopify store account runs with: its .myshopify.com address and either your
+ * app's client ID and secret, or an Admin API access token. A blank secret reuses the one already
+ * saved for the same client ID (`saved`), so a second store of the same app only needs its address.
+ */
+export function shopifyAccountEnv(fields: StoreFields, saved: Record<string, string>[] = []): Record<string, string> {
+  const domain = storeDomain(fields.domain);
+  const clientId = fields.clientId.trim();
+  const token = fields.accessToken.trim();
+  let secret = fields.clientSecret.trim();
+  if (token) {
+    if (clientId || secret) throw new ConfigError("Give either the client ID and secret, or an access token, not both.");
+    if (!KEY.test(token)) throw new ConfigError("That access token doesn't look right. Copy it again from Shopify.");
+    return { MYSHOPIFY_DOMAIN: domain, SHOPIFY_ACCESS_TOKEN: token };
+  }
+  if (!clientId) throw new ConfigError("Fill in your Shopify app's client ID and secret (steps below the form).");
+  if (!secret) secret = saved.find((env) => env.SHOPIFY_CLIENT_ID === clientId)?.SHOPIFY_CLIENT_SECRET ?? "";
+  if (!secret) throw new ConfigError("Fill in the client secret too. It's next to the client ID in your app's Settings.");
+  if (!KEY.test(clientId) || !KEY.test(secret)) {
+    throw new ConfigError("That client ID or secret doesn't look right. Copy them again from your app's Settings.");
+  }
+  return { MYSHOPIFY_DOMAIN: domain, SHOPIFY_CLIENT_ID: clientId, SHOPIFY_CLIENT_SECRET: secret };
+}
+
+/** The preset a tool was added from, when it's one the gateway runs itself (matched by its command). */
+export function storePresetFor(upstream: { command?: string; args?: string[] }): Preset | undefined {
+  return PRESETS.find((p) => p.store && p.store.command === upstream.command && p.store.args.join(" ") === (upstream.args ?? []).join(" "));
+}
+
+/** Short steps for making a Shopify app and finding its keys, shown on the accounts page. */
+export function storeSteps(): string[] {
+  return [
+    "Open dev.shopify.com/dashboard, signed in to the Shopify organization that owns the store, and create an app.",
+    "In the app's version, pick the Admin API access scopes the agent may use (for example read_products, write_products, read_orders, read_customers) and release it.",
+    "Install the app on each store of that organization you want here.",
+    "Open the app's Settings and copy the client ID and client secret here, with the store's .myshopify.com address.",
+    "For another store of the same app: add an account with its address and the same client ID. You can leave the secret blank.",
+    "A store in another organization (a client's) needs an app made in that organization, or an Admin API access token from its owner.",
   ];
 }

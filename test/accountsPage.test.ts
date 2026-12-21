@@ -426,6 +426,56 @@ describe("accounts page", () => {
       expect(remote.clientSecrets.get("gmail")).toBeUndefined();
     });
 
+    it("adds Shopify stores with their own keys, kept out of the page, and passes them to the server it runs", async () => {
+      const seen: { tool: string; account: string; command?: string; args: string[]; env: Record<string, string> }[] = [];
+      const connector: Connector = async (tool, account, upstream, credentials) => {
+        seen.push({ tool, account, command: upstream.command, args: upstream.args, env: credentials.type === "env" ? credentials.env : {} });
+        const server = new McpServer({ name: "fake-shopify", version: "0" });
+        server.registerTool("get-products", { description: "x" }, async () => ({ content: [] }));
+        const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+        await server.connect(serverSide);
+        return clientSide;
+      };
+      await start({ connector });
+      const { b, csrf, html } = await signedIn();
+      expect(html).toContain("data-store");
+      expect(html).toContain("How to make a Shopify app and find its keys");
+
+      await b.post(`${page()}/tools/preset`, { csrf, preset: "shopify", account: "acme-main", tool: "" });
+      expect(await flash(b)).toContain("Give the store&#39;s .myshopify.com address");
+      expect(remote.live.config.upstreams.shopify).toBeUndefined();
+
+      const keys = { store_client_id: "client-id-123", store_client_secret: "shpss_secret_123", store_token: "" };
+      await b.post(`${page()}/tools/preset`, { csrf, preset: "shopify", account: "acme-main", tool: "", store: "acme-main", ...keys });
+      let page1 = await flash(b);
+      expect(page1).toContain("Added Shopify as shopify.");
+      expect(page1).toContain("Keys saved");
+      expect(page1).not.toContain("shpss_secret_123");
+      expect(remote.live.config.upstreams.shopify).toMatchObject({ command: "npx", auth: "env" });
+
+      // A second store of the same app: its address and client ID, the secret is reused.
+      await b.post(`${page()}/accounts/add-store`, { csrf, tool: "shopify", account: "client-shop", store: "client-shop.myshopify.com", store_client_id: "client-id-123", store_client_secret: "", store_token: "" });
+      page1 = await flash(b);
+      expect(page1).toContain("Added shopify/client-shop.");
+      expect(page1).not.toContain("shpss_secret_123");
+
+      await b.post(`${page()}/test`, { csrf, tool: "shopify", account: "client-shop" });
+      expect(await flash(b)).toMatch(/Working: 1 tool, \d+ ms/);
+      expect(seen.at(-1)).toMatchObject({
+        tool: "shopify",
+        account: "client-shop",
+        command: "npx",
+        env: { MYSHOPIFY_DOMAIN: "client-shop.myshopify.com", SHOPIFY_CLIENT_ID: "client-id-123", SHOPIFY_CLIENT_SECRET: "shpss_secret_123" },
+      });
+
+      // Bad input is refused with a reason, and only store tools take store accounts.
+      await b.post(`${page()}/accounts/add-store`, { csrf, tool: "shopify", account: "third", store: "shop.example.com", ...keys });
+      expect(await flash(b)).toContain("myshopify.com");
+      await b.post(`${page()}/accounts/add-store`, { csrf, tool: "supabase", account: "x", store: "acme-main", ...keys });
+      expect(await flash(b)).toContain("isn&#39;t a store tool");
+      expect(remote.live.config.upstreams.shopify?.accounts).toHaveLength(2);
+    });
+
     it("shows what's wrong instead of saving bad input, and needs the CSRF value", async () => {
       await start();
       const { b, csrf } = await signedIn();

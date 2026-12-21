@@ -32,7 +32,7 @@ const DARK = new Set(["000000", "181717", "191919"]);
  * The logo for a configured tool: by the preset whose URL it uses, else by its name ("supabase",
  * "supabase_work" and "supa2" all match Supabase). Undefined when nothing matches.
  */
-export function logoFor(tool: string, url: string | undefined, presets: readonly { id: string; url: string }[]): Logo | undefined {
+export function logoFor(tool: string, url: string | undefined, presets: readonly { id: string; url?: string }[]): Logo | undefined {
   const byUrl = url ? presets.find((p) => p.url === url) : undefined;
   if (byUrl && LOGOS[byUrl.id]) return LOGOS[byUrl.id];
   const name = tool.toLowerCase();
